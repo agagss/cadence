@@ -46,19 +46,20 @@ TEXT = {
     "en": """
 <h2>📖 Tutorial</h2>
 <p>Cadence runs an LLM coding agent in a real browser window. You describe a task;
-it sends the task and your project's file tree to ChatGPT, Claude, Gemini or DeepSeek,
+it sends the task and your project's file tree to ChatGPT, Claude, Gemini, DeepSeek or GLM,
 writes the code the LLM answers with into your folder, builds and tests it, and sends the
 results back - round after round, until the task is done.</p>
 <p class="tut-note">The font size and style of the whole interface (this page too) are
-set in <b>⚙️ Settings</b>, top right, and remembered for next time.</p>
+set in <b>⚙️ Settings</b>, in the left bar just above ⏻ Quit, and remembered for next time.</p>
 
 <h3>1. A real example, step by step</h3>
 <p>Goal: let ChatGPT write a small Python project that shows how to build and train a tiny
 language model. Open <b>＋ New run</b> in the left bar, then:</p>
 
 <div class="tut-step"><b class="num">Step 1 - Select the model.</b> In <b>LLM</b> click
-<b>ChatGPT</b>. (Claude and DeepSeek always need a login; ChatGPT and Gemini can also run
-without one, but a logged-in account works better.)</div>
+<b>ChatGPT</b>. (Claude and DeepSeek always need a login; ChatGPT, Gemini and GLM
+(chat.z.ai) can also run without one, but a logged-in account works better: a signed-out
+chat cannot be resumed.)</div>
 
 <div class="tut-step"><b class="num">Step 2 - Write the task.</b> In <b>Task</b> type:
 <pre>Make a Python project on how to build and train a small LLM model.</pre>
@@ -147,19 +148,11 @@ run with its whole console output; <b>🤖 AI records → ChatGPT</b> shows the 
 resumed and the LLM goes on where it stopped.</div>
 
 <h3>2. What each tab is for</h3>
-<h4>Top bar</h4>
-<ul>
-<li><b>⚙️ Settings</b> (top right) - opens a small panel: <b>Language</b> (English / 中文),
-<b>Font size</b> and <b>Font style</b> for the whole interface, all remembered. Font files
-put in <code>gui/fonts/</code> (.woff2 .woff .ttf .otf) appear in the Font style list as
-📁 &lt;name&gt; the next time the panel is opened; <code>gui/fonts/README.md</code> lists
-free fonts to download.</li>
-</ul>
 <h4>Left bar</h4>
 <table>
 <tr><td>＋ New run</td><td>The run form: set up and start runs; their live logs appear
 under it.</td></tr>
-<tr><td>🤖 AI records</td><td>One button per LLM (ChatGPT, Claude, Gemini, DeepSeek). Each
+<tr><td>🤖 AI records</td><td>One button per LLM (ChatGPT, Claude, Gemini, DeepSeek, GLM). Each
 lists every saved run (session) and project sync of that LLM: title, start time, rounds,
 type and status. Click a row to read the whole chat of its title, shown from where that run
 starts; click its ☐ cell (or ☑ Select all) and 🗑 Delete selected to delete its whole
@@ -168,6 +161,31 @@ title: every chat of it on the site and every local log of all its runs.</td></t
 LLM, task, result and duration. Click a row to read that run's full console output;
 🗑 Delete this log removes it (not while it is running).</td></tr>
 <tr><td>📖 Tutorial</td><td>This page (its font: ⚙️ Settings).</td></tr>
+<tr><td>🧩 Extensions</td><td>One card per add-on in <code>extensions/</code> (name, what it
+does, ● On / ○ Off); click a card to open its own small window. <b>⚡ Quick Ask</b>: pick an
+<b>LLM</b> and an <b>Output folder</b> and press <b>▶ Turn on</b>. Then select text in any
+program (a PDF, a web page, an editor) and press <b>Alt+A</b> (macOS: Ctrl+Option+A; press
+<b>⚙ Set up for this computer</b> once first): the LLM explains it and adds the
+explanation to the <code>.tex</code> file of that folder whose subject fits, or creates a new
+one. Each ask is a normal run (its live log is on ＋ New run) in a new chat titled
+<code>quick_ask</code>, deleted on the site and locally when it ends; asks run one after
+another. Needs <code>pip install pynput</code> (and on Linux
+<code>xclip</code>). Alt+A types nothing, so it is safe in editors.</td></tr>
+<tr><td>🖥 Console</td><td>Everything Cadence prints, live: runs, extensions, errors and
+their tracebacks, newest at the bottom. <b>Show</b> switches between all output and errors &amp;
+warnings only; 🗑 Clear empties the view. Everything is also written to
+<code>log/console.log</code> (emptied at each start); <b>🖥 Open in system terminal</b> opens a
+terminal window that follows that file.</td></tr>
+<tr><td>⚙️ Settings</td><td>Just above ⏻ Quit; the page fills the centre like the
+others. <b>Language</b> (English / 中文), <b>Font size</b> and <b>Font style</b> for the whole
+interface. Font files put in <code>gui/fonts/</code> (.woff2 .woff .ttf .otf) appear in the
+Font style list as 📁 &lt;name&gt; the next time the page is opened;
+<code>gui/fonts/README.md</code> lists free fonts to download. <b>Lean 4 → Lake folders</b>:
+Lake projects anywhere on this computer (for example one with Mathlib), one per line; ✓ / ✕
+shows which are usable. A Lean file is checked with plain <code>lean</code> first; only when
+its imports are not found there is it checked with <code>lake env lean</code> in these folders,
+one by one, and the folder that works is used for the rest of the run. Everything here is
+remembered.</td></tr>
 <tr><td>⏻ Quit</td><td>Stops every run, closes the bots' Chrome windows and the app (it
 asks first).</td></tr>
 </table>
@@ -178,7 +196,7 @@ asks first).</td></tr>
 <tr><td>📂 Load preset</td><td>Lists the presets by group (click a group to open it);
 picking one fills in the form. 🗑 Delete removes presets.</td></tr>
 <tr><td>LLM</td><td>Which site does the work, or <b>Local</b> for a model on your own
-computer (see below). With Claude a <b>Normal / Project</b> switch appears (see below).</td></tr>
+computer (see below). With Claude or GLM a <b>Normal / Project</b> switch appears (see below).</td></tr>
 <tr><td>Local server URL / Model name</td><td>Shown only for <b>Local</b>: the model
 server's API address and model (see <i>A local LLM</i> below).</td></tr>
 <tr><td>Task</td><td>What to create or change. Enter starts a new line.</td></tr>
@@ -204,7 +222,7 @@ first (never overwriting) and only the copy is changed.</td></tr>
 <tr><td>Title</td><td>The chat's name; the same title later resumes the same chat.</td></tr>
 <tr><td>Agent prompt</td><td>The reply format the LLM gets at the start of a chat.</td></tr>
 <tr><td>Login to LLM</td><td>Whether login into the LLM page, need manually type username and password for the first time (locked on for Claude and
-DeepSeek).</td></tr>
+DeepSeek; always on in project mode).</td></tr>
 <tr><td>Headless</td><td>No visible browser window - only once you are signed in.</td></tr>
 <tr><td>Delete chat when finished</td><td>Removes the chat on the site afterwards (the
 local log stays). With added tasks it is removed once, when the last task ends or a task
@@ -217,9 +235,11 @@ failing checks or unapplied parts.</td></tr>
 each needs its own output folder and title). Stop stops every run; each live log also
 has its own Stop. Press Stop again to force it.</td></tr>
 </table>
-<h4>Claude project mode</h4>
-<p>With <b>Claude</b> and <b>Project</b> selected, Title becomes the claude.ai <b>Project
-name</b> (opened, or created when it does not exist). The <b>Files to sync</b> (one
+<h4>Project mode (Claude, GLM)</h4>
+<p>With <b>Claude</b> or <b>GLM</b> and <b>Project</b> selected (the run signs in), Title
+becomes the <b>Project name</b>: a claude.ai project (opened, or created when it does not
+exist), or a chat.z.ai project that already exists (its name, or its URL such as
+<code>https://chat.z.ai/project/tokens</code>). The <b>Files to sync</b> (one
 pattern per line, e.g. <code>src/</code>, <code>*.md</code>, <code>!tests/</code>) are
 uploaded first, then a new chat starts inside the project. Leave the task empty to only
 sync the files (the button becomes <b>🔄 Sync files</b>).</p>
@@ -404,16 +424,17 @@ off on the site and run again with the same title.</li>
     "zh": """
 <h2>📖 教程</h2>
 <p>Cadence 在真实的浏览器窗口中运行 LLM 编程智能体。你描述一个任务；它把任务和项目的文件树发送给
-ChatGPT、Claude、Gemini 或 DeepSeek，把 LLM 回复的代码写入你的文件夹，构建并测试，再把结果发回去 -
+ChatGPT、Claude、Gemini、DeepSeek 或 GLM，把 LLM 回复的代码写入你的文件夹，构建并测试，再把结果发回去 -
 一轮接一轮，直到任务完成。</p>
-<p class="tut-note">整个界面（包括本页）的字号和字体在右上角的 <b>⚙️ 设置</b>中调整，下次打开时仍会记住。</p>
+<p class="tut-note">整个界面（包括本页）的字号和字体在左侧栏 ⏻ 退出 正上方的 <b>⚙️ 设置</b>中调整，下次打开时仍会记住。</p>
 
 <h3>1. 一个真实的例子，一步一步来</h3>
 <p>目标：让 ChatGPT 写一个小型 Python 项目，演示如何搭建并训练一个微型语言模型。在左侧栏打开
 <b>＋ 新建运行</b>，然后：</p>
 
 <div class="tut-step"><b class="num">第 1 步 - 选择模型。</b>在<b>模型</b>中点击 <b>ChatGPT</b>。
-（Claude 和 DeepSeek 必须登录；ChatGPT 和 Gemini 也可以不登录运行，但登录账号效果更好。）</div>
+（Claude 和 DeepSeek 必须登录；ChatGPT、Gemini 和 GLM（chat.z.ai）也可以不登录运行，但登录账号效果更好：
+未登录的对话无法恢复。）</div>
 
 <div class="tut-step"><b class="num">第 2 步 - 填写任务。</b>在<b>任务</b>中输入：
 <pre>做一个 Python 项目，演示如何搭建并训练一个小型 LLM 模型。</pre>
@@ -485,28 +506,36 @@ ChatGPT、Claude、Gemini 或 DeepSeek，把 LLM 回复的代码写入你的文�
 LLM 从上次停下的地方继续。</div>
 
 <h3>2. 每个页面的用途</h3>
-<h4>顶部栏</h4>
-<ul>
-<li><b>⚙️ 设置</b>（右上角）- 打开一个小面板：<b>语言</b>（English / 中文）、整个界面的<b>字号</b>和<b>字体</b>，
-都会被记住。放进 <code>gui/fonts/</code> 的字体文件（.woff2 .woff .ttf .otf）会在下次打开面板时以
-📁 &lt;名称&gt; 出现在字体列表中；<code>gui/fonts/README.md</code> 列出了可免费下载的字体。</li>
-</ul>
 <h4>左侧栏</h4>
 <table>
 <tr><td>＋ 新建运行</td><td>运行表单：设置并启动运行；实时日志显示在它下方。</td></tr>
-<tr><td>🤖 AI 记录</td><td>每个模型一个按钮（ChatGPT、Claude、Gemini、DeepSeek）。列出该模型保存的每次运行（会话）和项目同步：
+<tr><td>🤖 AI 记录</td><td>每个模型一个按钮（ChatGPT、Claude、Gemini、DeepSeek、GLM）。列出该模型保存的每次运行（会话）和项目同步：
 标题、开始时间、轮数、类型和状态。点击一行查看其标题的完整对话，并定位到这次运行开始的地方；勾选 ☐ 单元格（或 ☑ 全选）后点
 🗑 删除所选，会删除整个标题：网站上该标题的所有对话及其所有运行的本地日志。</td></tr>
 <tr><td>📜 查看日志</td><td>从本界面启动的每次运行，最新在前：开始时间、模型、任务、结果和用时。点击一行查看完整的控制台输出；
 🗑 删除此日志可删除它（运行中不可删除）。</td></tr>
 <tr><td>📖 教程</td><td>本页面（字体：⚙️ 设置）。</td></tr>
+<tr><td>🧩 扩展</td><td><code>extensions/</code> 中每个附加功能一张卡片（名称、作用、● 已开启 / ○ 已关闭）；
+点击卡片打开它自己的小窗口。<b>⚡ 快速提问</b>：选择<b>模型</b>和<b>输出文件夹</b>，点击 <b>▶ 开启</b>。之后在任意程序
+（PDF、网页、编辑器）中选中文字，按 <b>Alt+A</b>（macOS：Ctrl+Option+A；先点一次 <b>⚙ 为这台电脑设置</b>）：LLM 解释它，并把解释加入该文件夹中主题相符的 <code>.tex</code> 文件，
+没有则新建一个。每次提问都是一次普通运行（实时日志在 ＋ 新建运行 页），使用标题为 <code>quick_ask</code> 的新对话，结束后在网站和本地都会删除；提问依次运行。
+需要 <code>pip install pynput</code>（Linux 上还需要 <code>xclip</code>）。Alt+A 不输入任何字符，在编辑器中也安全。</td></tr>
+<tr><td>🖥 控制台</td><td>实时显示 Cadence 的所有输出：运行、扩展、错误及其堆栈跟踪，最新的在底部。<b>显示</b>
+可在全部输出和仅错误与警告之间切换；🗑 清空会清空视图。所有内容也写入 <code>log/console.log</code>（每次启动时清空）；
+<b>🖥 在系统终端中打开</b>会打开一个持续显示该文件的终端窗口。</td></tr>
+<tr><td>⚙️ 设置</td><td>位于 ⏻ 退出 的正上方；页面和其他页面一样占满中间区域。整个界面的<b>语言</b>
+（English / 中文）、<b>字号</b>和<b>字体</b>。放进 <code>gui/fonts/</code> 的字体文件（.woff2 .woff .ttf .otf）
+会在下次打开本页面时以 📁 &lt;名称&gt; 出现在字体列表中；<code>gui/fonts/README.md</code> 列出了可免费下载的字体。
+<b>Lean 4 → Lake 文件夹</b>：这台电脑上任意位置的 Lake 项目（例如带 Mathlib 的项目），每行一个；✓ / ✕ 显示哪些可用。
+Lean 文件先用普通的 <code>lean</code> 检查；只有找不到它导入的模块时，才依次在这些文件夹中用 <code>lake env lean</code>
+检查，成功的那个文件夹会用于这次运行之后的所有检查。这里的设置都会被记住。</td></tr>
 <tr><td>⏻ 退出</td><td>停止所有运行，关闭机器人的 Chrome 窗口并退出应用（会先确认）。</td></tr>
 </table>
 <h4>新建运行表单，逐项说明</h4>
 <table>
 <tr><td>💾 保存预设</td><td>把整个表单以一个名称和一个分组保存（默认 <code>misc</code>）。</td></tr>
 <tr><td>📂 加载预设</td><td>按分组列出预设（点击分组展开）；选择一个即填入表单。🗑 删除可删除预设。</td></tr>
-<tr><td>模型</td><td>由哪个网站完成工作，或选 <b>Local</b> 使用自己电脑上的模型（见下文）。选择 Claude 时会出现<b>普通 / 项目</b>切换（见下文）。</td></tr>
+<tr><td>模型</td><td>由哪个网站完成工作，或选 <b>Local</b> 使用自己电脑上的模型（见下文）。选择 Claude 或 GLM 时会出现<b>普通 / 项目</b>切换（见下文）。</td></tr>
 <tr><td>本地服务器地址 / 模型名称</td><td>仅在选择 <b>Local</b> 时显示：模型服务器的 API 地址和模型（见下文<i>本地 LLM</i>）。</td></tr>
 <tr><td>任务</td><td>要创建或修改什么。按 Enter 换行。</td></tr>
 <tr><td>＋ 添加任务</td><td>增加一个任务输入框（✕ 删除）。这些任务在第一个任务的对话中依次运行，前一个成功后
@@ -522,7 +551,7 @@ LLM 从上次停下的地方继续。</div>
 <tr><td>输出文件夹</td><td>留空 = 原地修改根文件夹；否则先把根文件夹复制过去（不覆盖），只修改副本。</td></tr>
 <tr><td>标题</td><td>对话的名称；以后用同一标题会恢复同一个对话。</td></tr>
 <tr><td>智能体提示词</td><td>对话开始时发给 LLM 的回复格式。</td></tr>
-<tr><td>登录 LLM</td><td>是否登录llm网页，第一次需要手动输入用户名密码等（Claude 和 DeepSeek 强制开启）。</td></tr>
+<tr><td>登录 LLM</td><td>是否登录llm网页，第一次需要手动输入用户名密码等（Claude 和 DeepSeek 强制开启；项目模式下始终开启）。</td></tr>
 <tr><td>无头模式</td><td>不显示浏览器窗口 - 仅在已经登录后使用。</td></tr>
 <tr><td>完成后删除对话</td><td>结束后删除网站上的对话（本地日志保留）。有添加的任务时只删除一次：最后一个任务结束时，
 或某个任务未解决时；较早的任务中点停止或出错时，对话会保留。</td></tr>
@@ -532,8 +561,9 @@ LLM 从上次停下的地方继续。</div>
 <tr><td>运行 / 停止</td><td>运行会在后台启动一次运行（可以同时运行多个：每个需要自己的输出文件夹和标题）。
 停止会停止所有运行；每个实时日志也有自己的停止按钮。再按一次停止会强制停止。</td></tr>
 </table>
-<h4>Claude 项目模式</h4>
-<p>选择 <b>Claude</b> 和<b>项目</b>后，标题变为 claude.ai 的<b>项目名称</b>（存在则打开，否则新建）。
+<h4>项目模式（Claude、GLM）</h4>
+<p>选择 <b>Claude</b> 或 <b>GLM</b> 和<b>项目</b>后（运行会登录），标题变为<b>项目名称</b>：claude.ai 项目（存在则打开，否则新建），
+或一个已经存在的 chat.z.ai 项目（填它的名称，或地址如 <code>https://chat.z.ai/project/tokens</code>）。
 先上传<b>同步到项目的文件</b>（每行一个模式，例如 <code>src/</code>、<code>*.md</code>、<code>!tests/</code>），
 然后在项目内新建对话。任务留空则只同步文件（按钮变为 <b>🔄 同步文件</b>）。</p>
 <h4>本地 LLM（Local）</h4>

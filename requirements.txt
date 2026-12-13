@@ -8,6 +8,7 @@ duckdb>=1.1          # table queries on .csv / .xlsx / .parquet / database files
 docker>=7            # container runs for agents given a docker_config (C#, Python)
 playsound3           # the pause alert sound
 pylatexenc
+pynput
 
 # tree-sitter and one grammar per language (local/script_manager/*_script_helper.py)
 tree-sitter>=0.23

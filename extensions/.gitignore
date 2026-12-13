@@ -1,0 +1,4 @@
+# per-user settings of the extensions (written by extensions/manager.py)
+settings.json
+settings.tmp
+.shortcut_token

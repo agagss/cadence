@@ -63,18 +63,24 @@ DEFAULT_TEST_FILES = ("main.py", "main.js", "index.js", "index.html", "main.cpp"
 
 # LLM name (GUI / cfg["llm"]) -> class name stored under "bot" in log/<run>/meta.json
 LLMS = {"ChatGPT": "ChatGPTSession", "Claude": "ClaudeSession", "Gemini": "GeminiSession",
-        "DeepSeek": "DeepSeekSession", "Local": "LocalSession"}
+        "DeepSeek": "DeepSeekSession", "GLM": "GLMSession", "Local": "LocalSession"}
 # "Local" = a local LLM over its OpenAI-compatible API, no browser (local_session.py).
+# "GLM" = chat.z.ai, signed in or out; project mode signed in (glm_session.py).
 
 # LLMs that only work signed in: every run uses the saved Chrome profile for them.
 LOGIN_REQUIRED = frozenset({"Claude", "DeepSeek"})
 
-# Chrome remote-debugging ports of the Gemini and DeepSeek persistent profiles (ChatGPT
+# LLMs with a project mode (--project): files are synced to a project on the site and the
+# task runs in a new chat inside it. Project mode always signs in.
+PROJECT_LLMS = frozenset({"Claude", "GLM"})
+
+# Chrome remote-debugging ports of the Gemini, DeepSeek and GLM persistent profiles (ChatGPT
 # uses 9222 and Claude 9223, so a Chrome left over from one LLM never answers for another).
 GEMINI_DEBUG_PORT = 9224
 DEEPSEEK_DEBUG_PORT = 9225
+GLM_DEBUG_PORT = 9226
 
-# Claude run modes.
+# Run modes (project mode: PROJECT_LLMS only).
 NORMAL_MODE, PROJECT_MODE = "Normal", "Project"
 
 BROWSER_POLL_SEC = 1.0    # how often a run checks that its browser window is still there
@@ -235,6 +241,15 @@ def needs_login(llm: str | None) -> bool:
     return llm in LOGIN_REQUIRED
 
 
+def login_for(llm: str | None, login) -> bool:
+    """
+    Inputs: llm (str | None) - an LLM name from LLMS; login - the asked-for login.
+    Output: bool - the login a run of that LLM uses: always True for a LOGIN_REQUIRED LLM,
+    else bool(login).
+    """
+    return bool(login) or needs_login(llm)
+
+
 def clean_path(text: str | None) -> str:
     """
     Inputs: text (str | None) - a path typed or pasted into a form field / argument.
@@ -347,9 +362,10 @@ def seed_output(src: Path, dst: Path, ignore: list[str] | None = None) -> None:
 def is_project_mode(llm: str, mode: str) -> bool:
     """
     Inputs: llm (str) - selected LLM; mode (str) - NORMAL_MODE or PROJECT_MODE.
-    Output: bool - True only for Claude in project mode (other LLMs have no projects).
+    Output: bool - True only for a PROJECT_LLMS LLM (Claude, GLM) in project mode (the
+    other LLMs have no projects).
     """
-    return llm == "Claude" and mode == PROJECT_MODE
+    return llm in PROJECT_LLMS and mode == PROJECT_MODE
 
 
 def parse_sync_patterns(text) -> list[str]:
@@ -749,18 +765,19 @@ def print_short_traceback(exc: BaseException) -> None:
 
 def make_bot(cfg: dict):
     """
-    Inputs: cfg (dict) - run values: "llm" ("ChatGPT", "Claude", "Gemini" or "DeepSeek"),
-    "prompt", "login" (bool; always on for a LOGIN_REQUIRED LLM), "headless", "retries",
-    "title"; optional "project" (str|None) and "sync" (list[str]) for Claude project
-    mode, "ignore" (list[str]|None) - also applied to the project sync, "docker" (bool).
-    Output: ChatGPTSession | ClaudeSession | GeminiSession | DeepSeekSession configured
-    from cfg. Imported lazily, so importing this module does not need playwright. Raises
+    Inputs: cfg (dict) - run values: "llm" (a LLMS name), "prompt", "login" (bool; always
+    on for a LOGIN_REQUIRED LLM and in project mode), "headless", "retries", "title";
+    optional "project" (str|None) and "sync" (list[str]) for project mode (Claude, GLM),
+    "ignore" (list[str]|None) - also applied to the project sync, "docker" (bool).
+    Output: ChatGPTSession | ClaudeSession | GeminiSession | DeepSeekSession | GLMSession |
+    LocalSession configured from cfg. Imported lazily, so importing this module does not
+    need playwright. Raises
     ValueError for an unknown LLM name. The chat title is built from the project name
     (project mode) or the title.
     """
     skill = cfg.get("prompt") or None
     llm = cfg["llm"]
-    login = bool(cfg.get("login")) or needs_login(llm)
+    login = login_for(llm, cfg.get("login"))
     headless = bool(cfg.get("headless"))
     if llm == "ChatGPT":
         from llm.session.chatgpt_session import ChatGPTSession
@@ -782,6 +799,15 @@ def make_bot(cfg: dict):
         from llm.session.deepseek_session import DeepSeekSession
         bot = DeepSeekSession(headless=headless, login_to_deepseek=login,
                               agent_skill=skill, debug_port=DEEPSEEK_DEBUG_PORT)
+    elif llm == "GLM":
+        from llm.session.glm_session import GLMSession
+        exclude, skip_paths = sync_ignores(cfg.get("ignore"), GLMSession.SYNC_SKIP_NAMES)
+        sync = list(cfg.get("sync") or [])
+        if sync:                        # ignored paths are removed from what the patterns pick
+            sync += [f"!{p}" for p in skip_paths]
+        bot = GLMSession(headless=headless, login_to_glm=login, agent_skill=skill,
+                         debug_port=GLM_DEBUG_PORT, project_name=cfg.get("project"),
+                         project_sync=sync, project_sync_exclude=exclude)
     elif llm == "Local":
         from llm.session.local_session import LocalSession
         bot = LocalSession(base_url=cfg.get("local_url") or None,
@@ -1084,7 +1110,7 @@ def build_cfg(llm, task, root_s, output_s, title, prompt, login, headless, delet
         "llm": llm, "task": task, "root": root, "output": dst,
         "prompt": prompt,
         "title": (title or "").strip(),
-        "login": bool(login) or needs_login(llm), "headless": bool(headless),
+        "login": login_for(llm, login) or bool(project), "headless": bool(headless),
         "delete_chat": bool(delete_chat),
         "rounds": int(rounds or 1), "retries": int(retries or 0),
         "project": project,
@@ -1219,7 +1245,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="output folder (default: the root, edited in place)")
     ap.add_argument("--title", default="", help="chat title (default: none)")
     ap.add_argument("--project", default="",
-                    help="Claude only: run in this claude.ai project (project mode); "
+                    help="Claude / GLM only: run in this claude.ai project, or this existing "
+                         "chat.z.ai project (name or URL) (project mode, signed in); "
                          "with no task, only sync the --sync files")
     ap.add_argument("--sync", action="append", default=[], metavar="PATTERN",
                     help="project mode: files to sync, relative to the output folder "
@@ -1240,7 +1267,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="list no Test files (each language runs the program it finds)")
     ap.add_argument("--prompt-file", help="agent prompt (default: the GUI's combined prompt)")
     ap.add_argument("--no-login", action="store_true",
-                    help="fresh browser without the saved profile (ChatGPT / Gemini only)")
+                    help="fresh browser without the saved profile (ChatGPT / Gemini / GLM "
+                         "only; not with --project)")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--delete-chat", action="store_true", help="delete the chat when finished")
     ap.add_argument("--docker", action="store_true", help="run every build and test in Docker")
@@ -1259,8 +1287,8 @@ def cfg_from_args(args: argparse.Namespace) -> tuple[dict | None, str | None]:
     --ignore / --no-ignore), login on.
     """
     llm = LLM_ARGS[args.llm]
-    if args.project and llm != "Claude":
-        return None, "--project needs --llm claude."
+    if args.project and llm not in PROJECT_LLMS:
+        return None, "--project needs --llm claude or --llm glm."
     try:
         task = (Path(args.task_file).read_text(encoding="utf-8") if args.task_file
                 else args.task or "")

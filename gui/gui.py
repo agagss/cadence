@@ -3,12 +3,10 @@ gradio_gui.py - Gradio front end for the LLM agent pipelines.
 
 Run from the project root:   pip install "gradio>=5" && python gradio_gui.py
 
-Top right: ⚙️ Settings - a small panel with the language (English / 中文), the font size
-           and the font style of the whole page (built-in styles or font files dropped in
-           gui/fonts/: gui/appearance.py), all remembered in gui/settings.json.
 Left bar : "New run", the collapsible "Session records" section (one button per LLM:
-           ChatGPT / Claude / Gemini / DeepSeek) and, under it, "📖 Tutorial" (a text
-           tutorial with a worked example and what every tab is for: gui/tutorial.py).
+           ChatGPT / Claude / Gemini / DeepSeek / GLM) and, under it, "📖 Tutorial" (a text
+           tutorial with a worked example and what every tab is for: gui/tutorial.py),
+           🧩 Extensions, 🖥 Console, ⚙️ Settings and ⏻ Quit.
 Centre   : - New run   -> LLM, task, input root folder (+ its Include / Ignore / Test files; the
                           whole input group collapses with its ▾ button), output folder (empty
                           = the root, edited in place; every version is kept in the file
@@ -29,14 +27,33 @@ Centre   : - New run   -> LLM, task, input root folder (+ its Include / Ignore /
                           every preset belongs to a group (default "misc", the test presets
                           "test"), shown as collapsible folders in the Load window;
                           Save preset offers the name and group of the preset loaded last;
-                          Claude only: a Normal / Project switch - project mode runs the task
-                          in a new chat inside a claude.ai project, after syncing files to it)
+                          Claude and GLM: a Normal / Project switch - project mode runs the task
+                          in a new chat inside a claude.ai / chat.z.ai project, after syncing
+                          files to it)
            - LLM name  -> every saved session (log/<chat title>/<session>/session_meta.json)
            - a session -> the whole history of its chat title as a chat
                           (log/<chat title>/history.jsonl), shown from where it starts
            - 🔍 detail -> a session's session_meta.json and its title's meta.json as a
                           Key / Value table (← Back returns)
            - Tutorial  -> the how-to page (in the font picked in ⚙️ Settings)
+           - 🖥 Console -> everything the app prints (runs, extensions, errors and their
+                          tracebacks) live, all of it or only errors / warnings; it is
+                          also written to log/console.log, and "Open in system terminal"
+                          follows that file in a terminal window of this machine
+           - ⚙️ Settings -> the language (English / 中文), the font size and the font style
+                          of the whole page (built-in styles or font files dropped in
+                          gui/fonts/: gui/appearance.py) and Lean's Lake folders (the
+                          Lean check's fallback for imports plain `lean` cannot find:
+                          agents/lean_agent.py), all remembered in gui/settings.json
+           - ⚙️ Settings -> the language (English / 中文), the font size and the font style
+                          of the whole page (built-in styles or font files dropped in
+                          gui/fonts/: gui/appearance.py) and Lean's Lake folders (the
+                          Lean check's fallback for imports plain `lean` cannot find:
+                          agents/lean_agent.py), all remembered in gui/settings.json
+           - 🧩 Extensions -> one card per extension in extensions/ (extensions/manager.py);
+                          a card opens that extension's own small window over the page
+                          (e.g. ⚡ Quick Ask: select text anywhere, press "a" twice, and the
+                          LLM explains it into a .tex file of a chosen folder)
 
 The folders typed into the form (or picked with the 📂 buttons, which open the file explorer
 of the machine running this script) are paths on that machine.
@@ -80,6 +97,8 @@ except ImportError:                     # ... or run as a script (gui/ is sys.pa
     from appearance import (FONT_SIZES, FONTS_DIR, app_font_css,           # noqa: E402
                             clean_font, font_style_choices)
     from tutorial import tutorial_html                         # noqa: E402
+from extensions.base import ExtensionHost                      # noqa: E402
+from extensions.manager import ExtensionManager                # noqa: E402
 
 # The sessions write log/<chat title>/ under the project root: meta.json and
 # history.jsonl shared by the title, and one <time>_<task>/ folder per session holding
@@ -101,12 +120,16 @@ ALWAYS_IGNORE = (".autotest",)
 
 # GUI name -> class name stored under "bot" in log/<chat title>/meta.json
 LLMS = {"ChatGPT": "ChatGPTSession", "Claude": "ClaudeSession", "Gemini": "GeminiSession",
-        "DeepSeek": "DeepSeekSession", "Local": "LocalSession"}
+        "DeepSeek": "DeepSeekSession", "GLM": "GLMSession", "Local": "LocalSession"}
 
 # LLMs that only work signed in: their "Login to LLM" box is ticked and locked, and every
 # run (and chat delete) uses the saved Chrome profile, so a logged-out site always makes
 # the run wait for a sign-in instead of running as a guest.
 LOGIN_REQUIRED = frozenset({"Claude", "DeepSeek"})
+
+# LLMs with a project mode (the Normal / Project switch): files are synced to a project on
+# the site and the task runs in a new chat inside it. Project mode always signs in.
+PROJECT_LLMS = frozenset({"Claude", "GLM"})
 
 
 # GUI name -> (module, class) of its session. The chat-URL rules (what a chat address
@@ -117,6 +140,8 @@ SESSION_CLASSES = {
     "Claude": ("llm.session.claude_session", "ClaudeSession"),
     "Gemini": ("llm.session.gemini_session", "GeminiSession"),
     "DeepSeek": ("llm.session.deepseek_session", "DeepSeekSession"),
+    # chat.z.ai (Z.ai's GLM), signed in or out; project mode signed in.
+    "GLM": ("llm.session.glm_session", "GLMSession"),
     # A local LLM over its OpenAI-compatible API (no browser): LOCAL_LLM_URL,
     # LOCAL_LLM_MODEL, LOCAL_LLM_API_KEY (llm/session/local_session.py).
     "Local": ("llm.session.local_session", "LocalSession"),
@@ -138,10 +163,11 @@ def session_class(llm: str):
 # the SAME LLM share its Chrome, each in its own tab (ChatSession._CHROME_SHARE).
 GEMINI_DEBUG_PORT = 9224
 DEEPSEEK_DEBUG_PORT = 9225
+GLM_DEBUG_PORT = 9226
 
 # Remote-debugging ports of the bots' persistent-login Chrome windows (ChatGPT, Claude,
 # Gemini, DeepSeek): ⏻ Quit closes the Chrome processes started with one of them, nothing else.
-BOT_DEBUG_PORTS = (9222, 9223, GEMINI_DEBUG_PORT, DEEPSEEK_DEBUG_PORT)
+BOT_DEBUG_PORTS = (9222, 9223, GEMINI_DEBUG_PORT, DEEPSEEK_DEBUG_PORT, GLM_DEBUG_PORT)
 QUIT_WAIT = 10            # seconds ⏻ Quit waits for a running job to stop before forcing it
 QUIT_EXIT_DELAY = 1.5     # seconds between Quit's answer to the page and the process exit
 
@@ -222,7 +248,7 @@ CHAT_DELETED, CHAT_ERROR = "deleted", "error"
 # (delete_remote_chats); the others wait for a free tab.
 DELETE_TABS_MAX = 4
 
-# Claude run modes (the switch is shown only when Claude is selected).
+# Run modes (the switch is shown only for a PROJECT_LLMS LLM: Claude, GLM).
 NORMAL_MODE, PROJECT_MODE = "Normal", "Project"
 MODES = [NORMAL_MODE, PROJECT_MODE]
 
@@ -275,10 +301,11 @@ DOCKER_HINT = ("\n\n**Run in Docker**: every build, program and test runs in a c
                "`docker/`. The web agent's browser runs in the Playwright image. Needs a "
                "working `docker` for your user.")
 
-PROJECT_HINT = ("**Project mode** - *Project name* is the claude.ai project. On Run the bot "
-                "looks for a project with exactly that name and opens it (or creates it when "
-                "there is none), uploads the *Files to sync* to its project files (new or "
-                "changed files only), then starts a **new chat inside the project** with the "
+PROJECT_HINT = ("**Project mode** - *Project name* is the claude.ai or chat.z.ai project. On "
+                "Run the bot looks for a project with exactly that name and opens it (Claude "
+                "creates it when there is none; a GLM project must already exist - its name or "
+                "its URL `https://chat.z.ai/project/<id>`), signs in, uploads the *Files to "
+                "sync* to its project files (new or changed files only), then starts a **new chat inside the project** with the "
                 "task. Files to sync: one pattern per line or comma-separated, relative to the "
                 "output folder - `src/`, `*.py`, `docs/*.md`, `!tests/`, `re:<regex>`. Empty = "
                 "sync nothing. **Leave the task empty to only sync** the files (the button "
@@ -318,9 +345,10 @@ DOCKER_HINT_ZH = ("\n\n**在 Docker 中运行**：所有构建、程序和测试
                   "每种语言一行（✓ 添加一行，✕ 删除一行），并优先于 `docker/`。Web 智能体的浏览器在 "
                   "Playwright 镜像中运行。需要当前用户可以使用 `docker`。")
 
-PROJECT_HINT_ZH = ("**项目模式** - *项目名称* 即 claude.ai 项目。点击运行时，机器人会查找同名项目并"
-                   "打开（没有则新建），把 *同步到项目的文件* 上传到项目文件中（只传新增或修改过的"
-                   "文件），然后在**项目内新建对话**执行任务。同步文件：每行一个模式或用逗号分隔，"
+PROJECT_HINT_ZH = ("**项目模式** - *项目名称* 即 claude.ai 或 chat.z.ai 项目。点击运行时，机器人会"
+                   "登录并查找同名项目打开（Claude 没有则新建；GLM 项目必须已存在 - 填它的名称或地址 "
+                   "`https://chat.z.ai/project/<id>`），把 *同步到项目的文件* 上传到项目文件中"
+                   "（只传新增或修改过的文件），然后在**项目内新建对话**执行任务。同步文件：每行一个模式或用逗号分隔，"
                    "相对于输出文件夹 - `src/`、`*.py`、`docs/*.md`、`!tests/`、`re:<regex>`。"
                    "留空 = 不同步。**任务留空则只同步文件**（按钮变为 *同步文件*，不会开始对话）。\n\n")
 
@@ -331,19 +359,78 @@ I18N: dict[str, dict[str, str]] = {
     "new_run": {"en": "＋ New run", "zh": "＋ 新建运行"},
     "records_label": {"en": "🤖 Session records", "zh": "🤖 会话记录"},
     "tutorial": {"en": "📖 Tutorial", "zh": "📖 教程"},
+    "extensions": {"en": "🧩 Extensions", "zh": "🧩 扩展"},
+    "ext_heading": {"en": "## 🧩 Extensions", "zh": "## 🧩 扩展"},
+    "ext_sub": {"en": "Add-ons found in `{dir}`. Click a card to open its window.",
+                "zh": "在 `{dir}` 中找到的扩展。点击卡片打开它的窗口。"},
+    "ext_none": {"en": "No extension found in `{dir}`.", "zh": "`{dir}` 中没有扩展。"},
+    "ext_broken": {"en": "⚠️ Could not load", "zh": "⚠️ 无法加载"},
+    "ext_open": {"en": "Open →", "zh": "打开 →"},
+    "console": {"en": "🖥 Console", "zh": "🖥 控制台"},
+    "console_heading": {"en": "## 🖥 Console", "zh": "## 🖥 控制台"},
+    "console_sub": {"en": "Everything Cadence prints while it runs - runs, extensions, errors "
+                          "and tracebacks - newest at the bottom. Also written to `{path}`.",
+                    "zh": "Cadence 运行时输出的所有内容 - 运行、扩展、错误和堆栈跟踪 - 最新的在底部。"
+                          "同时写入 `{path}`。"},
+    "console_all": {"en": "All output", "zh": "全部输出"},
+    "console_err": {"en": "Errors & warnings only", "zh": "仅错误和警告"},
+    "console_show": {"en": "Show", "zh": "显示"},
+    "console_clear": {"en": "🗑 Clear", "zh": "🗑 清空"},
+    "console_term": {"en": "🖥 Open in system terminal", "zh": "🖥 在系统终端中打开"},
+    "console_term_ok": {"en": "Opened {term}: it follows `{path}`.",
+                        "zh": "已打开 {term}：它会持续显示 `{path}`。"},
+    "console_term_none": {"en": "⚠️ No terminal program found. Follow the file yourself: `{cmd}`",
+                          "zh": "⚠️ 没有找到终端程序。请自己查看该文件：`{cmd}`"},
+    "console_empty": {"en": "(nothing printed yet)", "zh": "（还没有输出）"},
+    "console_no_err": {"en": "(no errors or warnings so far)", "zh": "（目前没有错误或警告）"},
+    "ext_tutorial": {"en": "📖 How to use", "zh": "📖 使用教程"},
     "settings": {"en": "⚙️ Settings", "zh": "⚙️ 设置"},
     "settings_head": {"en": "### ⚙️ Settings", "zh": "### ⚙️ 设置"},
     "font_size": {"en": "Font size (px)", "zh": "字号（px）"},
     "font_style": {"en": "Font style", "zh": "字体"},
     "font_note": {"en": "Font files (.woff2 .woff .ttf .otf) put in `{dir}` are listed as "
-                        "📁 *name* the next time this panel opens; its README.md lists free "
+                        "📁 *name* the next time this page opens; its README.md lists free "
                         "fonts to download.",
-                  "zh": "放进 `{dir}` 的字体文件（.woff2 .woff .ttf .otf）会在下次打开本面板时以 "
+                  "zh": "放进 `{dir}` 的字体文件（.woff2 .woff .ttf .otf）会在下次打开本页面时以 "
                         "📁 *名称* 列出；该文件夹的 README.md 列出了可免费下载的字体。"},
     "lang_label": {"en": "Language", "zh": "语言"},
+    "lake_dirs": {"en": "Lean 4: Lake folders", "zh": "Lean 4：Lake 文件夹"},
+    "lake_dirs_ph": {"en": "/home/me/mathenv", "zh": "/home/me/mathenv"},
+    "lake_help_title": {"en": "📖 How to set a Lake folder", "zh": "📖 如何设置 Lake 文件夹"},
+    "lake_help": {
+        "en": "A lone `.lean` file is checked with plain `lean` first. When its imports (e.g. "
+              "`import Mathlib`) are not found, it is checked with `lake env lean` in each "
+              "folder above, one by one.\n\n"
+              "1. Make a Lake project with Mathlib once, anywhere (several GB):\n"
+              "   ```bash\n"
+              "   lake +leanprover/lean4:stable new mathenv math\n"
+              "   cd mathenv && lake exe cache get\n"
+              "   ```\n"
+              "2. Type its full path above, e.g. `/home/me/mathenv` (one folder per line; "
+              "the first that has the imports is used).\n"
+              "3. Click outside the box to save it: ✓ = usable, ✕ = skipped (no such folder, "
+              "or no `lakefile.lean` / `lakefile.toml` in it).",
+        "zh": "单独的 `.lean` 文件先用普通的 `lean` 检查。找不到它导入的模块（例如 `import Mathlib`）时，"
+              "再依次在上面的每个文件夹中用 `lake env lean` 检查。\n\n"
+              "1. 在任意位置建一个带 Mathlib 的 Lake 项目（只需一次，数 GB）：\n"
+              "   ```bash\n"
+              "   lake +leanprover/lean4:stable new mathenv math\n"
+              "   cd mathenv && lake exe cache get\n"
+              "   ```\n"
+              "2. 在上面填入它的完整路径，例如 `/home/me/mathenv`（每行一个文件夹；使用第一个找到这些模块的）。\n"
+              "3. 点击输入框外面即保存：✓ = 可用，✕ = 跳过（文件夹不存在，或其中没有 "
+              "`lakefile.lean` / `lakefile.toml`）。"},
+    "lake_dir_ok": {"en": "✓ `{path}`", "zh": "✓ `{path}`"},
+    "lake_dir_nolake": {"en": "✕ `{path}` - no lakefile.lean / lakefile.toml in it "
+                              "(skipped)",
+                        "zh": "✕ `{path}` - 其中没有 lakefile.lean / lakefile.toml（跳过）"},
+    "lake_dir_missing": {"en": "✕ `{path}` - folder not found (skipped)",
+                         "zh": "✕ `{path}` - 找不到该文件夹（跳过）"},
+    "lake_dirs_none": {"en": "No Lake folder: Lean files are checked with plain `lean` only.",
+                       "zh": "没有 Lake 文件夹：Lean 文件只用普通的 `lean` 检查。"},
     # run form
     "head_normal": {"en": "## New run", "zh": "## 新建运行"},
-    "head_project": {"en": "## New run · Claude project", "zh": "## 新建运行 · Claude 项目"},
+    "head_project": {"en": "## New run · project", "zh": "## 新建运行 · 项目"},
     "save_preset": {"en": "💾 Save preset", "zh": "💾 保存预设"},
     "load_preset": {"en": "📂 Load preset", "zh": "📂 加载预设"},
     "preset_name": {"en": "Preset name", "zh": "预设名称"},
@@ -416,8 +503,9 @@ I18N: dict[str, dict[str, str]] = {
     "title_ph": {"en": "chat title, default: output folder name",
                  "zh": "对话标题，默认：输出文件夹名"},
     "project_name": {"en": "Project name (required)", "zh": "项目名称（必填）"},
-    "project_name_ph": {"en": "claude.ai project: opened if it exists, else created",
-                        "zh": "claude.ai 项目：存在则打开，否则新建"},
+    "project_name_ph": {"en": "claude.ai project (created if missing) or chat.z.ai project "
+                              "(name or URL, must exist)",
+                        "zh": "claude.ai 项目（不存在则新建）或 chat.z.ai 项目（名称或地址，须已存在）"},
     "sync": {"en": "Files to sync to the project", "zh": "同步到项目的文件"},
     "sync_ph": {"en": "one pattern per line or comma-separated, relative to the output "
                       "folder\ne.g. src/\n*.md\n!tests/",
@@ -643,8 +731,8 @@ I18N: dict[str, dict[str, str]] = {
                        "zh": "已停止（强制：运行未及时响应停止，将在后台自行结束）。"},
     "failed": {"en": "Failed: {exc}", "zh": "失败：{exc}"},
     # form validation (build_cfg)
-    "err_project_name": {"en": "Enter the Claude project name (project mode).",
-                         "zh": "请输入 Claude 项目名称（项目模式）。"},
+    "err_project_name": {"en": "Enter the project name (project mode).",
+                         "zh": "请输入项目名称（项目模式）。"},
     "err_nothing": {"en": "Nothing to do: describe the task, or list the files to sync "
                           "(project mode with an empty task only syncs files).",
                     "zh": "无事可做：请填写任务，或列出要同步的文件（项目模式下任务留空则只同步"
@@ -745,17 +833,75 @@ def save_font(size, style) -> None:
         print(f"[GUI] Could not save the font setting: {exc}")
 
 
-# ⚙️ Settings: the button at the right end of the top bar and the panel it opens, floating
-# under it. #font-css holds the page's font <style> (app_font_css) and is never shown.
+def clean_lake_dirs(value) -> list[str]:
+    """
+    Inputs: value (str | list | None) - Lake folders: the Settings field's text (one per
+    line) or a saved list.
+    Output: list[str] - the non-empty entries, stripped, without duplicates, in order.
+    """
+    items = value.splitlines() if isinstance(value, str) else list(value or [])
+    return list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+
+
+def load_lake_dirs() -> list[str]:
+    """
+    Inputs: none.
+    Output: list[str] - the Lake folders saved in gui/settings.json under "lake_dirs" (the
+    Lean checks' fallback, agents/lean_agent.py); [] when none or unreadable.
+    """
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return clean_lake_dirs(data.get("lake_dirs") if isinstance(data, dict) else None)
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def save_lake_dirs(text) -> None:
+    """
+    Inputs: text (str | list) - the Lake folders (clean_lake_dirs).
+    Output: None. Stores them in gui/settings.json under "lake_dirs", keeping the other
+    keys; write errors are printed, never raised.
+    """
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    data["lake_dirs"] = clean_lake_dirs(text)
+    try:
+        SETTINGS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        print(f"[GUI] Could not save the Lake folders: {exc}")
+
+
+def lake_dirs_status(text, lang: str) -> str:
+    """
+    Inputs: text (str | list) - the Lake folders field; lang (str).
+    Output: str - Markdown, one line per folder: ✓ when it is a Lake project (a lakefile),
+    ✕ with the reason when it will be skipped; a note when the list is empty.
+    """
+    dirs = clean_lake_dirs(text)
+    if not dirs:
+        return t(lang, "lake_dirs_none")
+    lines = []
+    for raw in dirs:
+        path = Path(raw).expanduser()
+        if not path.is_dir():
+            key = "lake_dir_missing"
+        elif (path / "lakefile.lean").is_file() or (path / "lakefile.toml").is_file():
+            key = "lake_dir_ok"
+        else:
+            key = "lake_dir_nolake"
+        lines.append(f"{len(lines) + 1}. " + t(lang, key, path=raw))
+    return "\n".join(lines)
+
+
+# ⚙️ Settings: its button in the left bar, just above ⏻ Quit; its page fills the centre
+# like the other pages. #font-css holds the page's font <style> (app_font_css) and is never
+# shown.
 SETTINGS_CSS = """
 #font-css { display: none !important; }
-#settings-btn { flex-grow: 0 !important; margin-left: auto; white-space: nowrap; }
-#settings-panel {
-    position: fixed !important; top: 60px; right: 18px; z-index: 1001;
-    width: min(440px, 94vw) !important; max-height: 80vh; overflow-y: auto;
-    padding: 14px; border-radius: 12px; background: var(--background-fill-primary);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, .35);
-}
+#settings-btn { margin-top: 4px; }
 """
 
 
@@ -778,6 +924,15 @@ def needs_login(llm: str | None) -> bool:
     LLM" box is forced on.
     """
     return llm in LOGIN_REQUIRED
+
+
+def login_for(llm: str | None, login) -> bool:
+    """
+    Inputs: llm (str | None) - an LLM name from LLMS; login - the "Login to LLM" value.
+    Output: bool - the login a run of that LLM uses: always True for a LOGIN_REQUIRED LLM,
+    else bool(login).
+    """
+    return bool(login) or needs_login(llm)
 
 
 def login_update(llm: str | None, lang: str = DEFAULT_LANG) -> dict:
@@ -1141,11 +1296,9 @@ FLIP_JS = """
 """
 
 
-# Language picker: a compact dropdown pinned to the right of the top bar. The left bar's
-# collapsible "AI records" section and the "Show log" / "Tutorial" buttons under it.
+# The left bar's collapsible "AI records" section and the "Show log" / "Tutorial" buttons
+# under it.
 LANG_CSS = """
-#top-bar { align-items: center; margin-bottom: -6px; }
-#lang-pick { max-width: 170px !important; margin-left: auto; }
 #quit-btn { margin-top: 18px; }
 #records-acc { margin-top: 6px; }
 #records-acc button.lg, #records-acc button.md, #records-acc button.sm { width: 100%; }
@@ -1873,15 +2026,16 @@ def seed_output(src: Path, dst: Path, ignore: list[str] | None = None) -> None:
 def is_project_mode(llm: str, mode: str) -> bool:
     """
     Inputs: llm (str) - selected LLM; mode (str) - NORMAL_MODE or PROJECT_MODE.
-    Output: bool - True only for Claude in project mode (other LLMs have no projects).
+    Output: bool - True only for a PROJECT_LLMS LLM (Claude, GLM) in project mode (the
+    other LLMs have no projects).
     """
-    return llm == "Claude" and mode == PROJECT_MODE
+    return llm in PROJECT_LLMS and mode == PROJECT_MODE
 
 
 def is_sync_only(llm: str, mode: str, task: str | None) -> bool:
     """
     Inputs: llm (str); mode (str); task (str | None) - the Task field.
-    Output: bool - True for Claude project mode with an empty task: Run then only syncs
+    Output: bool - True for project mode with an empty task: Run then only syncs
     the files to the project (no chat).
     """
     return is_project_mode(llm, mode) and not (task or "").strip()
@@ -2011,6 +2165,81 @@ PRESET_MODAL_CSS = """
 #preset-move-groups .wrap { flex-direction: column; gap: 6px; }
 """
 
+# 🖥 Console: the output box in a terminal look (monospace, dark, long lines wrap).
+CONSOLE_CSS = """
+#console-view textarea {
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace !important;
+    font-size: 12.5px !important; line-height: 1.45 !important; white-space: pre-wrap;
+    background: #0f172a !important; color: #e2e8f0 !important; border-radius: 10px !important;
+    padding: 10px 12px !important;
+}
+#console-tools { align-items: center; }
+"""
+
+# 🧩 Extensions: the page's cards and each extension's own window.
+# A card is a panel (ext_card_html: icon badge, ● On / ○ Off pill, name, description,
+# "Open" hint) with a see-through button laid over all of it (.ext-card-hit), so the whole
+# card is clickable. The window floats over the page (smaller than the Load preset window,
+# a light dim behind it, ✕ at its upper right): a header (ext_head_html), the extension's
+# 📖 tutorial (folded open) and the extension's own settings.
+EXT_CSS = """
+#ext-cards { display: grid !important; gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
+#ext-cards .ext-card {
+    position: relative; min-width: 0 !important; padding: 0 !important; gap: 0 !important;
+    border: 1px solid var(--border-color-primary) !important; border-radius: 16px !important;
+    background: var(--background-fill-secondary) !important; overflow: hidden;
+    transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+#ext-cards .ext-card:hover {
+    transform: translateY(-2px); border-color: #2563eb !important;
+    box-shadow: 0 8px 22px rgba(37, 99, 235, .18);
+}
+#ext-cards .ext-card .html-container, #ext-cards .ext-card .prose { padding: 0 !important; }
+#ext-cards .ext-card-hit {
+    position: absolute !important; inset: 0; z-index: 3; width: 100% !important;
+    height: 100% !important; min-width: 0 !important; opacity: 0; cursor: pointer;
+    margin: 0 !important; border: none !important;
+}
+.ext-c { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px 14px;
+    min-height: 150px; }
+.ext-c-top { display: flex; align-items: center; justify-content: space-between; }
+.ext-c-icon { display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; border-radius: 12px; font-size: 24px;
+    background: linear-gradient(135deg, rgba(37, 99, 235, .18), rgba(124, 58, 237, .18)); }
+.ext-c-pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+    background: rgba(107, 114, 128, .15); color: var(--body-text-color-subdued); }
+.ext-c-pill.on { background: rgba(22, 163, 74, .15); color: #16a34a; }
+.ext-c-pill.bad { background: rgba(220, 38, 38, .15); color: #dc2626; }
+.ext-c-title { font-size: 1.15em; font-weight: 700; margin-top: 4px; }
+.ext-c-desc { font-size: .92em; line-height: 1.45; color: var(--body-text-color-subdued); }
+.ext-c-foot { margin-top: auto; padding-top: 6px; font-size: .85em; font-weight: 600;
+    color: #2563eb !important; }
+#ext-cards .ext-card.ext-broken { border-color: #dc2626 !important; }
+#ext-cards .ext-card.ext-broken:hover { transform: none; box-shadow: none; }
+.ext-window {
+    position: fixed !important; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    z-index: 1000; width: min(560px, 92vw) !important; max-height: 84vh; overflow-y: auto;
+    padding: 16px 18px !important; border-radius: 16px;
+    background: var(--background-fill-primary);
+    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .3), 0 14px 44px rgba(0, 0, 0, .35);
+}
+/* the window scrolls as a whole: its rows keep their full height instead of shrinking */
+.ext-window > *, .ext-window .form, .ext-window .block, .ext-window .row {
+    flex-shrink: 0 !important; }
+.ext-window .ext-close {
+    position: absolute !important; top: 12px; right: 14px; z-index: 5;
+    width: 30px !important; min-width: 30px !important; height: 30px; padding: 0 !important;
+    flex: none !important; border-radius: 8px !important; font-size: 16px; line-height: 1;
+}
+.ext-head { display: flex; align-items: center; gap: 12px; padding-right: 40px; }
+.ext-head .ext-c-icon { flex: none; }
+.ext-head-title { font-size: 1.2em; font-weight: 700; }
+.ext-head-desc { font-size: .9em; color: var(--body-text-color-subdued); line-height: 1.4; }
+.ext-tutorial ol { margin: 4px 0 6px 1.2em; padding: 0; }
+.ext-tutorial li { margin: 3px 0; }
+"""
+
 
 def load_presets() -> dict[str, dict]:
     """
@@ -2100,7 +2329,7 @@ def preset_values(*values) -> dict:
         out[key] = chip_values(out[key])
     for key in ("login", "headless", "delete_chat", "docker"):
         out[key] = bool(out.get(key))
-    out["login"] = out["login"] or needs_login(out["llm"])
+    out["login"] = login_for(out["llm"], out["login"])
     out["retries"] = int(out["retries"] or 0)
     out["mode"] = out["mode"] if out["mode"] in MODES else NORMAL_MODE
     out["docker_vmode"] = out["docker_vmode"] if out["docker_vmode"] in VMODES else VMODE_AUTO
@@ -2275,7 +2504,7 @@ def install_exit_autosave() -> None:
     Inputs: none (call from the main thread, before launch).
     Output: None. Runs autosave_on_exit at a normal exit / Ctrl+C (atexit) and on SIGTERM
     (run.sh stop), SIGHUP (terminal closed) and SIGBREAK (Windows console closed), then
-    ends the process as that signal would have. A kill -9 or Windows TerminateProcess
+    turns the extensions off and ends the process as that signal would have. A kill -9 or Windows TerminateProcess
     cannot be caught: nothing is saved then.
     """
     atexit.register(autosave_on_exit)
@@ -2283,9 +2512,14 @@ def install_exit_autosave() -> None:
     def handler(signum, frame):
         """
         Inputs: signum (int), frame - from the signal module.
-        Output: never returns: autosaves, then exits with 128 + signum.
+        Output: never returns: autosaves, turns the extensions off (e.g. Quick Ask), then
+        exits with 128 + signum.
         """
         autosave_on_exit()
+        try:
+            extensions().stop_all()
+        except Exception as exc:
+            print(f"[Extensions] Could not stop them: {exc}", flush=True)
         os._exit(128 + signum)
 
     for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
@@ -2452,8 +2686,8 @@ def preset_is_project(preset: dict | None) -> bool:
     """
     Inputs: preset (dict | None) - one saved preset (maybe from an older GUI), or None
     when it no longer exists.
-    Output: bool - True when it was saved in Claude project mode (LLM "Claude", mode
-    "Project"): loading it switches the form to the Claude project card first.
+    Output: bool - True when it was saved in project mode (a PROJECT_LLMS LLM, mode
+    "Project"): loading it switches the form to that LLM's project card first.
     """
     return bool(preset) and is_project_mode(preset.get("llm", ""), preset.get("mode", ""))
 
@@ -2565,6 +2799,151 @@ def short_error(exc: BaseException, keep: int = 80) -> str:
     return _LONG_ARG.sub(cut, str(exc))
 
 
+# ---------------------------------------------------------------- 🖥 Console
+# Everything the app prints (stdout and stderr, every thread) is kept here for the
+# 🖥 Console page - the newest CONSOLE_KEEP_CHARS characters - and written to
+# CONSOLE_FILE (emptied at each start, cut back when it grows past CONSOLE_FILE_MAX), so a
+# system terminal can follow it (open_console_terminal). RunRouter feeds both.
+CONSOLE_FILE = LOG_ROOT / "console.log"
+CONSOLE_KEEP_CHARS = 400_000
+CONSOLE_FILE_MAX = 20_000_000
+CONSOLE_POLL_SEC = 1.0
+CONSOLE_ERR_RE = re.compile(r"traceback|error|exception|warning|failed|⚠️|❌", re.I)
+CONSOLE = {"chunks": [], "chars": 0, "rev": 0, "file": None}   # chunks: (is_err, text)
+CONSOLE_LOCK = threading.Lock()
+
+
+def console_append(text: str, is_err: bool) -> None:
+    """
+    Inputs: text (str) - something printed; is_err (bool) - it went to stderr.
+    Output: None. Adds it to the Console buffer (oldest text dropped past
+    CONSOLE_KEEP_CHARS) and to CONSOLE_FILE. Never raises.
+    """
+    with CONSOLE_LOCK:
+        chunks = CONSOLE["chunks"]
+        if chunks and chunks[-1][0] == is_err:
+            chunks[-1] = (is_err, chunks[-1][1] + text)
+        else:
+            chunks.append((is_err, text))
+        CONSOLE["chars"] += len(text)
+        while CONSOLE["chars"] > CONSOLE_KEEP_CHARS and len(chunks) > 1:
+            CONSOLE["chars"] -= len(chunks.pop(0)[1])
+        if CONSOLE["chars"] > CONSOLE_KEEP_CHARS:              # one huge chunk
+            err, big = chunks[0]
+            chunks[0] = (err, big[-CONSOLE_KEEP_CHARS:])
+            CONSOLE["chars"] = len(chunks[0][1])
+        CONSOLE["rev"] += 1
+        fh = CONSOLE["file"]
+        if fh is None:
+            try:
+                CONSOLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                fh = CONSOLE["file"] = open(CONSOLE_FILE, "w", encoding="utf-8",
+                                            errors="replace")
+            except OSError:
+                CONSOLE["file"] = False                         # do not try again
+                return
+        if fh:
+            try:
+                if fh.tell() > CONSOLE_FILE_MAX:
+                    fh.seek(0)
+                    fh.truncate()
+                    fh.write("[console.log was cut back: it grew too large]\n")
+                fh.write(text)
+                fh.flush()
+            except (OSError, ValueError):
+                pass
+
+
+def console_text(errors_only: bool = False) -> str:
+    """
+    Inputs: errors_only (bool) - keep only what went to stderr and the lines that look
+    like an error or warning (CONSOLE_ERR_RE).
+    Output: str - the Console buffer as shown.
+    """
+    with CONSOLE_LOCK:
+        chunks = list(CONSOLE["chunks"])
+    if not errors_only:
+        return "".join(text for _, text in chunks)
+    out = []
+    for is_err, text in chunks:
+        if is_err:
+            out.append(text)
+        else:
+            out += [line for line in text.splitlines(keepends=True)
+                    if CONSOLE_ERR_RE.search(line)]
+    return "".join(out)
+
+
+def console_clear() -> None:
+    """Inputs: none. Output: None. Empties the Console buffer (console.log is kept)."""
+    with CONSOLE_LOCK:
+        CONSOLE["chunks"], CONSOLE["chars"] = [], 0
+        CONSOLE["rev"] += 1
+
+
+def console_rev() -> int:
+    """Inputs: none. Output: int - goes up each time the Console buffer changes."""
+    with CONSOLE_LOCK:
+        return CONSOLE["rev"]
+
+
+# Terminal programs tried on Linux, in order: (program, arguments before the command
+# line; the command line is then passed as "bash -c <command>").
+LINUX_TERMINALS = (
+    ("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]), ("konsole", ["-e"]),
+    ("xfce4-terminal", ["-x"]), ("mate-terminal", ["-x"]), ("tilix", ["-e"]),
+    ("kitty", []), ("alacritty", ["-e"]), ("terminator", ["-x"]), ("xterm", ["-e"]),
+)
+
+
+def open_console_terminal() -> tuple[str | None, str]:
+    """
+    Inputs: none.
+    Output: (terminal name, command) - opens a terminal window on this machine that
+    shows the last 200 lines of CONSOLE_FILE and keeps following it (Linux: the first
+    of LINUX_TERMINALS installed, running tail -F; macOS: Terminal.app; Windows: a
+    PowerShell window with Get-Content -Wait). The name is None when no terminal could
+    be started; the command is what to run by hand then.
+    """
+    path = str(CONSOLE_FILE)
+    if sys.platform.startswith("win"):
+        cmd = f"Get-Content -Path '{path}' -Tail 200 -Wait -Encoding UTF8"
+        try:
+            subprocess.Popen(["powershell", "-NoExit", "-Command",
+                              f"$Host.UI.RawUI.WindowTitle='Cadence console'; {cmd}"],
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            return "PowerShell", cmd
+        except OSError:
+            return None, cmd
+    cmd = f"tail -n 200 -F {shlex_quote(path)}"
+    if sys.platform == "darwin":
+        script = cmd.replace("\\", "\\\\").replace('"', '\\"')
+        try:
+            subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"',
+                              "-e", 'tell application "Terminal" to activate'])
+            return "Terminal", cmd
+        except OSError:
+            return None, cmd
+    for prog, args in LINUX_TERMINALS:
+        exe = shutil.which(prog)
+        if not exe:
+            continue
+        try:
+            subprocess.Popen([exe, *args, "bash", "-c", f"echo 'Cadence console - {path}'; {cmd}"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return prog, cmd
+        except OSError:
+            continue
+    return None, cmd
+
+
+def shlex_quote(text: str) -> str:
+    """Inputs: text (str). Output: str - text quoted for a POSIX shell."""
+    import shlex
+    return shlex.quote(text)
+
+
 class RunRouter:
     """
     Stands in for sys.stdout / sys.stderr for the whole app: text printed while working
@@ -2574,12 +2953,14 @@ class RunRouter:
     their logs mixing. Other attributes (encoding, fileno, ...) are the real stream's.
     """
 
-    def __init__(self, original):
+    def __init__(self, original, is_err: bool = False):
         """
-        Inputs: original - the real stream (sys.stdout or sys.stderr when installed).
+        Inputs: original - the real stream (sys.stdout or sys.stderr when installed);
+        is_err (bool) - it stands in for stderr (the 🖥 Console marks that text as errors).
         Output: None.
         """
         self.original = original
+        self.is_err = is_err
 
     def write(self, text: str) -> int:
         """
@@ -2590,6 +2971,7 @@ class RunRouter:
             run = CURRENT_RUN.get()
             if run is not None:
                 run_append(run, text)
+            console_append(text, self.is_err)
             if self.original is not None:
                 try:
                     self.original.write(text)
@@ -2624,12 +3006,13 @@ def install_run_router() -> None:
     """
     Inputs: none.
     Output: None. Puts a RunRouter in front of sys.stdout and sys.stderr, once (it stays:
-    text printed outside a run only goes to the console, as before).
+    text printed outside a run goes to the console and the 🖥 Console page). Called when
+    the page is built, so the Console has everything from the start.
     """
     if not isinstance(sys.stdout, RunRouter):
         sys.stdout = RunRouter(sys.stdout)
     if not isinstance(sys.stderr, RunRouter):
-        sys.stderr = RunRouter(sys.stderr)
+        sys.stderr = RunRouter(sys.stderr, is_err=True)
 
 
 def run_append(run: dict, text: str) -> None:
@@ -2718,20 +3101,21 @@ def run_title(task: str | None, project: str | None, lang: str = DEFAULT_LANG) -
 
 def make_bot(cfg: dict):
     """
-    Inputs: cfg (dict) - validated form values ("llm" is "ChatGPT", "Claude", "Gemini" or
-    "DeepSeek"; "login" (bool) - use the LLM's saved Chrome profile, always on for a
-    LOGIN_REQUIRED LLM; optional "project" (str|None) and "sync" (list[str]) for Claude
-    project mode, "ignore" (list[str]|None) - the Ignore list, also applied to the project
-    sync, and "docker" (bool) - run every build and test in Docker).
-    Output: ChatGPTSession | ClaudeSession | GeminiSession | DeepSeekSession configured from
-    the form (bot.run_in_docker set from "docker"). Imported lazily so the GUI starts without
-    playwright installed. Raises ValueError for an unknown LLM name. In project mode the
+    Inputs: cfg (dict) - validated form values ("llm" is "ChatGPT", "Claude", "Gemini",
+    "DeepSeek", "GLM" or "Local"; "login" (bool) - use the LLM's saved Chrome profile,
+    always on for a LOGIN_REQUIRED LLM and in project mode; optional
+    "project" (str|None) and "sync" (list[str]) for project mode (Claude, GLM), "ignore"
+    (list[str]|None) - the Ignore list, also applied to the project sync, and "docker"
+    (bool) - run every build and test in Docker).
+    Output: ChatGPTSession | ClaudeSession | GeminiSession | DeepSeekSession | GLMSession |
+    LocalSession configured from the form (bot.run_in_docker set from "docker"). Imported
+    lazily so the GUI starts without playwright installed. Raises ValueError for an unknown LLM name. In project mode the
     chat title is built from the project name (run_job sets the sync root, the output folder).
     With the login on, the session waits for a sign-in when its site is logged out.
     """
     skill = cfg["prompt"] or None
     llm = cfg["llm"]
-    login = bool(cfg.get("login")) or needs_login(llm)
+    login = login_for(llm, cfg.get("login"))
     if llm == "ChatGPT":
         from llm.session.chatgpt_session import ChatGPTSession
         bot = ChatGPTSession(headless=cfg["headless"], login_to_chatgpt=login, agent_skill=skill)
@@ -2757,6 +3141,17 @@ def make_bot(cfg: dict):
         # logged-out profile makes the run wait for a sign-in (and fail when headless).
         bot = DeepSeekSession(headless=cfg["headless"], login_to_deepseek=login,
                               agent_skill=skill, debug_port=DEEPSEEK_DEBUG_PORT)
+    elif llm == "GLM":
+        from llm.session.glm_session import GLMSession
+        exclude, skip_paths = sync_ignores(cfg.get("ignore"), GLMSession.SYNC_SKIP_NAMES)
+        sync = list(cfg.get("sync") or [])
+        if sync:                        # ignored paths are removed from what the patterns pick
+            sync += [f"!{p}" for p in skip_paths]
+        # chat.z.ai: signed out = a fresh guest browser (no resume); signed in = its saved
+        # Chrome profile. Project mode always signs in (a guest has no projects).
+        bot = GLMSession(headless=cfg["headless"], login_to_glm=login, agent_skill=skill,
+                         debug_port=GLM_DEBUG_PORT, project_name=cfg.get("project"),
+                         project_sync=sync, project_sync_exclude=exclude)
     elif llm == "Local":
         from llm.session.local_session import LocalSession
         # No browser: login / headless are ignored. Server and model come from the
@@ -3063,10 +3458,10 @@ def build_cfg(llm, task, root_s, output_s, title, prompt, login, headless, delet
     the session defaults); the form values (str / bool / number); root_s (str) - the Input root folder
     field (the project; Include / Ignore are matched inside it); output_s (str) - the
     Output folder field (empty = the root); login (bool) - the "Login to LLM" box (always
-    on for a LOGIN_REQUIRED LLM); mode (str) - NORMAL_MODE or PROJECT_MODE (only
-    used for Claude); sync_s (str) - the "Files to sync" field; lang (str) - language of
-    the error messages (stored as cfg["lang"]); ignore_s (list[str] | str | None) - the
-    Ignore chips (None = not given: the agents' own defaults); include_s (list[str] | str
+    on for a LOGIN_REQUIRED LLM and in project mode); mode (str) - NORMAL_MODE or
+    PROJECT_MODE (only used for a PROJECT_LLMS LLM); sync_s (str) - the "Files to sync"
+    field; lang (str) - language of the error messages (stored as cfg["lang"]); ignore_s
+    (list[str] | str | None) - the Ignore chips (None = not given: the agents' own defaults); include_s (list[str] | str
     | None) - the Include chips (empty / None = everything); docker (bool) - the "Run in
     Docker" box; docker_vmode (str) - its Runtime version switch (VMODE_AUTO /
     VMODE_MANUAL); docker_rows - the version rows (the docker_rows state); test_files_s
@@ -3141,7 +3536,7 @@ def build_cfg(llm, task, root_s, output_s, title, prompt, login, headless, delet
         "more_tasks": more,
         "prompt": prompt,
         "title": (title or "").strip(),
-        "login": bool(login) or needs_login(llm), "headless": bool(headless),
+        "login": login_for(llm, login) or bool(project), "headless": bool(headless),
         "delete_chat": bool(delete_chat),
         "retries": int(retries or 0),
         "project": project,
@@ -3352,6 +3747,154 @@ def finish_run(run: dict, icon: str, msg: str) -> None:
         run["run_log"].finish(ICON_STATUS.get(icon, "failed"), line)
     except Exception:                     # the panel already shows the result
         pass
+
+
+class GuiExtensionHost(ExtensionHost):
+    """What the GUI offers the extensions in extensions/ (extensions/base.py)."""
+
+    llm_names = list(LLMS)
+
+    def lang(self) -> str:
+        """Inputs: none. Output: str - the language saved in ⚙️ Settings."""
+        return load_lang()
+
+    def needs_login(self, llm: str) -> bool:
+        """Inputs: llm (str). Output: bool - True for a LOGIN_REQUIRED LLM."""
+        return needs_login(llm)
+
+    def browse_folder(self, current: str) -> str:
+        """
+        Inputs: current (str).
+        Output: str - the folder picked in the file explorer (current when cancelled or
+        when no explorer can open; a warning then says why).
+        """
+        current = clean_path(current)
+        path, error = pick_path("dir", str(Path(current).expanduser()) if current else "")
+        if error:
+            gr.Warning(error)
+        return path or current
+
+    def start_task(self, llm, task, folder, title, *, lang=DEFAULT_LANG, login=True,
+                   headless=False, retries=3, local_url="", local_model="",
+                   delete_chat=False):
+        """
+        Inputs: see ExtensionHost.start_task - the run edits folder in place, with the
+        Ignore defaults of its languages, no Test files and the default agent prompt;
+        delete_chat (bool) - delete the chat on the LLM's site when the run ends (the
+        form's "Delete chat when finished").
+        Output: (run id, None, False) once the run is started (listed as a live log, like
+        a run started from the form), or (None, why, busy) - busy is True when it only
+        clashes with a run still going (run_clash), so it may be tried again later.
+        """
+        cfg, error = build_cfg(llm, task, folder, "", title, default_prompt(lang), login,
+                               headless, delete_chat, retries, NORMAL_MODE, "", lang,
+                               ignore_s=default_ignore(input_kinds(folder)), include_s=None,
+                               test_files_s=[], local_url=local_url, local_model=local_model)
+        if error:
+            return None, error, False
+        with RUNS_LOCK:
+            clash = run_clash(cfg, lang)
+            if clash:
+                return None, clash, True
+            run = register_run(cfg, llm, lang)
+        run["thread"].start()
+        return run["id"], None, False
+
+    def run_state(self, run_id):
+        """
+        Inputs: run_id (str).
+        Output: dict | None - {"done", "status", "session_dir" (its log folder, "" before
+        the session started)} of that run, None once it left RUNS.
+        """
+        run = RUNS.get(run_id)
+        if run is None:
+            return None
+        with run["lock"]:
+            return {"done": bool(run["done"]), "status": run["status"],
+                    "session_dir": run["run_log"].meta.get("session_dir") or ""}
+
+    def delete_history(self, run_id):
+        """
+        Inputs: run_id (str) - a run that has ended.
+        Output: str | None - None when the local history of its chat title is gone
+        (log/<chat title>/ as a whole, with its run logs: remove_title_logs), else why
+        not. Refused while the run, or another run of the same title, is still going.
+        """
+        run = RUNS.get(run_id)
+        if run is None:
+            return "the run is no longer listed"
+        with run["lock"]:
+            if not run["done"]:
+                return "the run is still going"
+            session_dir = run["run_log"].meta.get("session_dir")
+        if not session_dir:
+            return None                       # the session never started: nothing kept
+        title_dir = Path(session_dir).resolve().parent
+        for other in active_runs():
+            other_dir = other["run_log"].meta.get("session_dir")
+            if other is not run and other_dir and Path(other_dir).resolve().parent == title_dir:
+                return "another run of this chat title is still going"
+        if not title_dir.exists():
+            return None
+        return None if remove_title_logs(title_dir) else f"{title_dir} could not be removed"
+
+
+_EXTENSIONS: ExtensionManager | None = None
+
+
+def extensions() -> ExtensionManager:
+    """
+    Inputs: none.
+    Output: ExtensionManager - the extensions of extensions/, found on first use (one
+    manager for the whole app).
+    """
+    global _EXTENSIONS
+    if _EXTENSIONS is None:
+        _EXTENSIONS = ExtensionManager(GuiExtensionHost())
+    return _EXTENSIONS
+
+
+def _esc(text) -> str:
+    """Inputs: text (any). Output: str - HTML-escaped text."""
+    import html as _html
+    return _html.escape(str(text or ""))
+
+
+def ext_card_html(ext, lang: str) -> str:
+    """
+    Inputs: ext (Extension); lang (str).
+    Output: str - the inside of its card on the 🧩 Extensions page: icon badge and
+    ● On / ○ Off pill on top, then the name, the description and an "Open" hint.
+    """
+    pill = "on" if ext.is_on() else ""
+    return (f'<div class="ext-c"><div class="ext-c-top"><span class="ext-c-icon">'
+            f'{_esc(ext.ICON)}</span><span class="ext-c-pill {pill}">'
+            f'{_esc(ext.status_text(lang))}</span></div>'
+            f'<div class="ext-c-title">{_esc(ext.name(lang))}</div>'
+            f'<div class="ext-c-desc">{_esc(ext.description(lang))}</div>'
+            f'<div class="ext-c-foot">{_esc(t(lang, "ext_open"))}</div></div>')
+
+
+def ext_broken_html(name: str, error: str, lang: str) -> str:
+    """
+    Inputs: name (str) - the extension's folder; error (str) - why it failed to load;
+    lang (str).
+    Output: str - the inside of its red card (not clickable).
+    """
+    return (f'<div class="ext-c"><div class="ext-c-top"><span class="ext-c-icon">🧩</span>'
+            f'<span class="ext-c-pill bad">{_esc(t(lang, "ext_broken"))}</span></div>'
+            f'<div class="ext-c-title">{_esc(name)}</div>'
+            f'<div class="ext-c-desc">{_esc(error)}</div></div>')
+
+
+def ext_head_html(ext, lang: str) -> str:
+    """
+    Inputs: ext (Extension); lang (str).
+    Output: str - the header of its window: icon badge, name and description.
+    """
+    return (f'<div class="ext-head"><span class="ext-c-icon">{_esc(ext.ICON)}</span><div>'
+            f'<div class="ext-head-title">{_esc(ext.name(lang))}</div>'
+            f'<div class="ext-head-desc">{_esc(ext.description(lang))}</div></div></div>')
 
 
 def job_running() -> bool:
@@ -3602,6 +4145,7 @@ def quit_app() -> None:
                 force_stop_run(run)
                 run["thread"].join(3)
     autosave_on_exit()
+    extensions().stop_all()             # e.g. Quick Ask's keyboard listener
     closed = close_bot_browsers()
     print(f"[GUI] Quit: closed {closed} bot Chrome window(s); shutting down.")
     timer = threading.Timer(QUIT_EXIT_DELAY, os._exit, args=(0,))
@@ -4129,6 +4673,7 @@ def build_ui() -> gr.Blocks:
     picker at the top right). Every text starts in the language saved in
     gui/settings.json; picking another language re-labels the whole page at once.
     """
+    install_run_router()                # every print / error from now on reaches 🖥 Console
     chatbot, messages_format = make_chatbot()
     lang0 = load_lang()
     ignore0 = default_ignore()
@@ -4139,20 +4684,22 @@ def build_ui() -> gr.Blocks:
         return t(lang0, key, **kw)
 
     def pages(form: bool, hist: bool, chat: bool, meta: bool = False,
-              tutorial: bool = False, restore: bool = False) -> tuple:
+              tutorial: bool = False, restore: bool = False, ext: bool = False,
+              console: bool = False, settings: bool = False) -> tuple:
         """
-        Inputs: six bools - which centre page to show (New run, Session records list,
-        chat, session meta, tutorial, ⏪ Restore).
+        Inputs: nine bools - which centre page to show (New run, Session records list,
+        chat, session meta, tutorial, ⏪ Restore, 🧩 Extensions, 🖥 Console, ⚙️ Settings).
         Output: tuple of gr.update() showing only the chosen centre page.
         """
         return (gr.update(visible=form), gr.update(visible=hist), gr.update(visible=chat),
                 gr.update(visible=meta), gr.update(visible=tutorial),
-                gr.update(visible=restore))
+                gr.update(visible=restore), gr.update(visible=ext),
+                gr.update(visible=console), gr.update(visible=settings))
 
     with gr.Blocks(title="Cadence") as demo:
         # Styles injected as a hidden HTML block: works on every Gradio version (Gradio 6
         # moved Blocks(css=...) to launch()).
-        gr.HTML(f"<style>{APP_CSS}{PRESET_MODAL_CSS}{LANG_CSS}{SETTINGS_CSS}{DOCKER_CSS}</style>",
+        gr.HTML(f"<style>{APP_CSS}{PRESET_MODAL_CSS}{LANG_CSS}{SETTINGS_CSS}{DOCKER_CSS}{EXT_CSS}{CONSOLE_CSS}</style>",
                 elem_id="console-css")
         # The font picked in ⚙️ Settings, for the whole page (re-written when it changes).
         font_css = gr.HTML(app_font_css(font_size0, font_style0), elem_id="font-css")
@@ -4177,25 +4724,14 @@ def build_ui() -> gr.Blocks:
         more_tasks = gr.State([])        # the added task boxes' texts (list[str])
         more_tasks_view = gr.State(0)    # +1 = re-draw those boxes (not on every key)
 
-        # ---------------- top bar: language picker on the right ----------------
-        with gr.Row(equal_height=True, elem_id="top-bar"):
-            with gr.Column(scale=1):
-                pass
-            settings_btn = gr.Button(T("settings"), size="sm", scale=0, min_width=120,
-                                     elem_id="settings-btn")
-        settings_open = gr.State(False)
-        # Opened by ⚙️ Settings: language and font of the whole page, all remembered.
-        with gr.Column(visible=False, elem_id="settings-panel",
-                       variant="panel") as settings_panel:
-            settings_head_md = gr.Markdown(T("settings_head"))
-            lang_in = gr.Dropdown(LANG_CHOICES, value=lang0, label=T("lang_label"),
-                                  interactive=True)
-            font_size_in = gr.Slider(minimum=FONT_SIZES[0], maximum=FONT_SIZES[2], step=1,
-                                     value=font_size0, label=T("font_size"))
-            font_style_in = gr.Dropdown(font_style_choices(lang0), value=font_style0,
-                                        label=T("font_style"), interactive=True)
-            font_note_md = gr.Markdown(T("font_note", dir=FONTS_DIR))
-            settings_close = gr.Button(T("close"), size="sm")
+        # The ⚙️ Settings controls the other pages listen to (the language above all) are
+        # made here, before those pages, and placed on the ⚙️ Settings page (render()).
+        lang_in = gr.Dropdown(LANG_CHOICES, value=lang0, label=T("lang_label"),
+                              interactive=True, render=False)
+        font_size_in = gr.Slider(minimum=FONT_SIZES[0], maximum=FONT_SIZES[2], step=1,
+                                 value=font_size0, label=T("font_size"), render=False)
+        font_style_in = gr.Dropdown(font_style_choices(lang0), value=font_style0,
+                                    label=T("font_style"), interactive=True, render=False)
 
         with gr.Row(equal_height=False):
             # ---------------- left bar ----------------
@@ -4210,7 +4746,10 @@ def build_ui() -> gr.Blocks:
                                   elem_id="records-acc") as records_acc:
                     llm_btns = {name: gr.Button(name) for name in LLMS}
                 tutorial_btn = gr.Button(T("tutorial"), elem_id="tutorial-btn")
-                quit_btn = gr.Button(T("quit"), variant="stop", size="sm", elem_id="quit-btn")
+                ext_btn = gr.Button(T("extensions"), elem_id="extensions-btn")
+                console_btn = gr.Button(T("console"), elem_id="console-btn")
+                settings_btn = gr.Button(T("settings"), elem_id="settings-btn")
+                quit_btn =gr.Button(T("quit"), variant="stop", size="sm", elem_id="quit-btn")
                 # Shown by ⏻ Quit: the question and its answers, all in the page (no
                 # browser dialog), so "Yes" goes straight to the server.
                 with gr.Column(visible=False) as quit_box:
@@ -4539,6 +5078,65 @@ def build_ui() -> gr.Blocks:
                 with gr.Column(visible=False) as restore_page:
                     restore_ui = history_view.build(lang0)
 
+                # ---- page 7: 🧩 Extensions - one card per extension (extensions/) ----
+                # A card opens that extension's window (built below, over the page).
+                ext_mgr = extensions()
+                ext_dir = PROJECT_ROOT / "extensions"
+                with gr.Column(visible=False) as ext_page:
+                    ext_head_md = gr.Markdown(T("ext_heading"))
+                    ext_sub_md = gr.Markdown(
+                        T("ext_sub" if ext_mgr.extensions or ext_mgr.broken else "ext_none",
+                          dir=ext_dir))
+                    # One card per extension: its look (HTML, re-drawn when the state
+                    # or the language changes) with a see-through button over it.
+                    ext_cards, ext_hits = [], []
+                    with gr.Row(elem_id="ext-cards"):
+                        for ext in ext_mgr.extensions:
+                            with gr.Column(elem_classes=["ext-card"], min_width=0):
+                                ext_cards.append(gr.HTML(ext_card_html(ext, lang0)))
+                                ext_hits.append(gr.Button(ext.name(lang0),
+                                                          elem_classes=["ext-card-hit"]))
+                        for name, error in ext_mgr.broken:
+                            with gr.Column(elem_classes=["ext-card", "ext-broken"],
+                                           min_width=0):
+                                gr.HTML(ext_broken_html(name, error, lang0))
+
+                # ---- page 8: 🖥 Console - everything the app prints, live ----
+                with gr.Column(visible=False) as console_page:
+                    console_head_md = gr.Markdown(T("console_heading"))
+                    console_sub_md = gr.Markdown(T("console_sub", path=CONSOLE_FILE))
+                    with gr.Row(elem_id="console-tools"):
+                        console_filter = gr.Radio(
+                            [(T("console_all"), "all"), (T("console_err"), "err")],
+                            value="all", label=T("console_show"), scale=3)
+                        console_clear_btn = gr.Button(T("console_clear"), size="sm",
+                                                      scale=0, min_width=110)
+                        console_term_btn = gr.Button(T("console_term"), size="sm",
+                                                     scale=0, min_width=230)
+                    console_status = gr.Markdown("")
+                    console_box = gr.Textbox(value="", show_label=False, lines=28,
+                                             max_lines=28, interactive=False,
+                                             autoscroll=True, elem_id="console-view")
+                    console_seen = gr.State(-1)      # the buffer revision the box shows
+                    console_open = gr.State(False)   # the page is shown (the box refreshes)
+
+                # ---- page 9: ⚙️ Settings - language, font, Lean's Lake folders ----
+                # (all remembered in gui/settings.json)
+                with gr.Column(visible=False) as settings_page:
+                    settings_head_md = gr.Markdown(T("settings_head"))
+                    lang_in.render()
+                    font_size_in.render()
+                    font_style_in.render()
+                    font_note_md = gr.Markdown(T("font_note", dir=FONTS_DIR))
+                    lake_dirs0 = "\n".join(load_lake_dirs())
+                    lake_dirs_in = gr.Textbox(value=lake_dirs0, label=T("lake_dirs"),
+                                              placeholder=T("lake_dirs_ph"),
+                                              lines=4, max_lines=12)
+                    lake_status_md = gr.Markdown(lake_dirs_status(lake_dirs0, lang0))
+                    # A short how-to for the Lake folders, folded away until opened.
+                    with gr.Accordion(T("lake_help_title"), open=False) as lake_help_acc:
+                        lake_help_md = gr.Markdown(T("lake_help"))
+
         # ---- "Load preset" window: floats over the page (PRESET_MODAL_CSS) ----
         with gr.Column(visible=False, elem_id="preset-modal", variant="panel") as preset_modal:
             # ✕ at the window's upper right closes it (placed by PRESET_MODAL_CSS).
@@ -4635,8 +5233,30 @@ def build_ui() -> gr.Blocks:
                 preset_move_new_btn = gr.Button(T("preset_move_new_btn"), size="sm",
                                                 scale=0, min_width=80)
 
+        # ---- each extension's own window: floats over the page (EXT_CSS) ----
+        # Built here, outside the centre column, so it is not hidden with its page.
+        # Each window: header, the extension's 📖 tutorial (open), then its own settings.
+        ext_windows, ext_titles, ext_tutorials, ext_lang_parts = [], [], [], []
+        for ext in ext_mgr.extensions:
+            with gr.Column(visible=False, variant="panel",
+                           elem_classes=["ext-window"]) as window:
+                close = gr.Button("✕", size="sm", min_width=0, elem_classes=["ext-close"])
+                ext_titles.append(gr.HTML(ext_head_html(ext, lang0)))
+                with gr.Accordion(T("ext_tutorial"), open=True,
+                                  visible=bool(ext.tutorial(lang0))) as tut_acc:
+                    tut_md = gr.Markdown(ext.tutorial(lang0), elem_classes=["ext-tutorial"])
+                ext_tutorials.append((tut_acc, tut_md))
+                try:
+                    ext_lang_parts += list(ext.build(lang0) or [])
+                except Exception as exc:
+                    gr.Markdown(f"⚠️ {ext.ID}: {short_error(exc)}")
+                    print(f"[Extensions] {ext.ID}: its window failed:\n"
+                          f"{traceback.format_exc()}")
+            close.click(lambda: gr.update(visible=False), outputs=window)
+            ext_windows.append(window)
+
         page_outputs = [form_page, hist_page, chat_page, meta_page, tutorial_page,
-                        restore_page]
+                        restore_page, ext_page, console_page, settings_page]
 
         # ---------------- small text helpers (language-aware) ----------------
         def title_update(lang: str, mode: str):
@@ -4709,7 +5329,6 @@ def build_ui() -> gr.Blocks:
                                          choices=font_style_choices(lang),
                                          value=clean_font(font_size, font_style)[1]),
                 font_note_md: L("font_note", dir=FONTS_DIR),
-                settings_close: gr.update(value=L("close")),
                 form_head: L("head_project" if mode == PROJECT_MODE else "head_normal"),
                 save_preset_btn: gr.update(value=L("save_preset")),
                 load_preset_btn: gr.update(value=L("load_preset")),
@@ -4767,7 +5386,7 @@ def build_ui() -> gr.Blocks:
 
         lang_outputs = [lang_in, app_title_md, new_btn, records_acc, tutorial_btn,
                         tutorial_view, settings_btn, settings_head_md, font_size_in,
-                        font_style_in, font_note_md, settings_close, form_head, save_preset_btn,
+                        font_style_in, font_note_md, form_head, save_preset_btn,
                         load_preset_btn, preset_name_in, preset_group_in, preset_save_ok,
                         preset_save_cancel,
                         llm_in, mode_in, task_in, add_task_btn, root_in, output_in, include_in,
@@ -4927,12 +5546,12 @@ def build_ui() -> gr.Blocks:
 
         def on_llm_change(llm: str, mode: str):
             """
-            Inputs: llm (str) - newly selected LLM; mode (str) - current Claude mode.
+            Inputs: llm (str) - newly selected LLM; mode (str) - current mode.
             Output: gr.update for the mode switch: shown (its value untouched, so a preset
-            that sets LLM and mode together keeps its mode) for Claude; hidden and reset to
-            Normal for the others, which flips the card back.
+            that sets LLM and mode together keeps its mode) for a PROJECT_LLMS LLM (Claude,
+            GLM); hidden and reset to Normal for the others, which flips the card back.
             """
-            if llm == "Claude":
+            if llm in PROJECT_LLMS:
                 return gr.update(visible=True)
             return gr.update(visible=False, value=NORMAL_MODE)
 
@@ -4940,7 +5559,8 @@ def build_ui() -> gr.Blocks:
             """
             Inputs: llm (str) - newly selected LLM; lang (str).
             Output: gr.update for the "Login to LLM" box (login_update): ticked and locked
-            for Claude / DeepSeek (LOGIN_REQUIRED), clickable again for ChatGPT / Gemini.
+            for Claude / DeepSeek (LOGIN_REQUIRED), clickable again for ChatGPT / Gemini /
+            GLM.
             """
             return login_update(llm, lang)
 
@@ -4961,18 +5581,182 @@ def build_ui() -> gr.Blocks:
         new_btn.click(go_form, outputs=page_outputs)
         tutorial_btn.click(go_tutorial, outputs=page_outputs)
 
-        # ---------------- ⚙️ Settings: language (above) and font ----------------
-        def toggle_settings(is_open: bool, style: str, lang: str):
+        # ---- 🧩 Extensions: the page, its cards and their windows ----
+        def go_extensions(lang: str):
             """
-            Inputs: is_open (bool) - whether the Settings panel is shown; style (str) - the
-            picked font style; lang (str).
-            Output: (new open flag, panel visibility, Font style list). Opening the panel
-            re-reads gui/fonts/, so font files added meanwhile are offered.
+            Inputs: lang (str).
+            Output: page updates showing the 🧩 Extensions page + its cards re-read (state).
             """
-            now_open = not is_open
-            styles = (gr.update(choices=font_style_choices(lang),
-                                value=clean_font(None, style)[1]) if now_open else gr.update())
-            return now_open, gr.update(visible=now_open), styles
+            return (*pages(False, False, False, False, False, False, True),
+                    *[ext_card_html(ext, lang) for ext in ext_mgr.extensions])
+
+        ext_btn.click(go_extensions, inputs=lang_in, outputs=page_outputs + ext_cards)
+
+        # ---- 🖥 Console: the page, its live box, Clear and the system terminal ----
+        def console_view(mode: str, lang: str) -> str:
+            """
+            Inputs: mode (str) - "all" or "err"; lang (str).
+            Output: str - the Console buffer as shown in that mode (a note when empty).
+            """
+            text = console_text(errors_only=mode == "err")
+            if text.strip():
+                return text
+            return t(lang, "console_no_err" if mode == "err" else "console_empty")
+
+        def go_console(mode: str, lang: str):
+            """
+            Inputs: mode (str); lang (str).
+            Output: page updates showing 🖥 Console, its box filled, the revision shown.
+            """
+            rev = console_rev()
+            return (*pages(False, False, False, False, False, False, False, True),
+                    console_view(mode, lang), rev, True)
+
+        console_btn.click(go_console, inputs=[console_filter, lang_in],
+                          outputs=page_outputs + [console_box, console_seen, console_open])
+        # Any other left-bar button leaves the page: the box then stops refreshing.
+        for other in (new_btn, tutorial_btn, ext_btn, *llm_btns.values()):
+            other.click(lambda: False, outputs=console_open, show_progress="hidden")
+
+        def console_tick(mode: str, lang: str, seen: int, is_open: bool):
+            """
+            Inputs: mode (str); lang (str); seen (int) - the revision the box shows;
+            is_open (bool) - the Console page is shown.
+            Output: (box, revision) - the box re-filled only while the page is shown and
+            something was printed since (otherwise no change, so scrolling back up is
+            not disturbed and nothing is sent while the page is hidden).
+            """
+            rev = console_rev()
+            if not is_open or rev == seen:
+                return gr.update(), seen
+            return console_view(mode, lang), rev
+
+        console_timer = gr.Timer(CONSOLE_POLL_SEC)
+        console_timer.tick(console_tick, inputs=[console_filter, lang_in, console_seen,
+                                                 console_open],
+                           outputs=[console_box, console_seen], show_progress="hidden")
+        console_filter.change(lambda m, lang: (console_view(m, lang), console_rev()),
+                              inputs=[console_filter, lang_in],
+                              outputs=[console_box, console_seen], show_progress="hidden")
+
+        def do_console_clear(mode: str, lang: str):
+            """Inputs: mode, lang (str). Output: (box, revision) after emptying the buffer."""
+            console_clear()
+            return console_view(mode, lang), console_rev()
+
+        console_clear_btn.click(do_console_clear, inputs=[console_filter, lang_in],
+                                outputs=[console_box, console_seen])
+
+        def do_console_term(lang: str) -> str:
+            """
+            Inputs: lang (str).
+            Output: str - which terminal was opened, or the command to run by hand.
+            """
+            term, cmd = open_console_terminal()
+            if term:
+                return t(lang, "console_term_ok", term=term, path=CONSOLE_FILE)
+            return t(lang, "console_term_none", cmd=cmd)
+
+        console_term_btn.click(do_console_term, inputs=lang_in, outputs=console_status)
+
+        def console_lang(lang: str, mode: str):
+            """Inputs: lang, mode (str). Output: the Console page's texts in that language."""
+            return (gr.update(value=t(lang, "console")), t(lang, "console_heading"),
+                    t(lang, "console_sub", path=CONSOLE_FILE),
+                    gr.update(label=t(lang, "console_show"), value=mode,
+                              choices=[(t(lang, "console_all"), "all"),
+                                       (t(lang, "console_err"), "err")]),
+                    gr.update(value=t(lang, "console_clear")),
+                    gr.update(value=t(lang, "console_term")))
+
+        lang_in.change(console_lang, inputs=[lang_in, console_filter],
+                       outputs=[console_btn, console_head_md, console_sub_md, console_filter,
+                                console_clear_btn, console_term_btn])
+
+        def open_ext_window(i: int):
+            """
+            Inputs: i (int) - the clicked card's extension.
+            Output: tuple - one update per window: that extension's shown, the others
+            hidden. (A tuple, never a list: with a single window Gradio would take a
+            returned list as the Column's value and fail.)
+            """
+            ups = tuple(gr.update(visible=j == i) for j in range(len(ext_windows)))
+            return ups[0] if len(ups) == 1 else ups
+
+        for i, hit in enumerate(ext_hits):
+            hit.click(lambda i=i: open_ext_window(i), outputs=ext_windows,
+                      show_progress="hidden")
+
+        if ext_cards:
+            ext_cards_shown = gr.State([])   # the card labels this page shows now
+
+            def refresh_ext_cards(lang: str, shown: list):
+                """
+                Inputs: lang (str); shown (list[str]) - the labels this page shows now.
+                Output: the cards' updates - a new label only where it changed (an
+                extension turned on or off) - and the labels now shown.
+                """
+                labels = [ext_card_html(ext, lang) for ext in ext_mgr.extensions]
+                shown = list(shown or [])
+                ups = [gr.update(value=new) if i >= len(shown) or shown[i] != new
+                       else gr.update() for i, new in enumerate(labels)]
+                return (*ups, labels)
+
+            ext_cards_timer = gr.Timer(2.0)
+            ext_cards_timer.tick(refresh_ext_cards, inputs=[lang_in, ext_cards_shown],
+                                 outputs=ext_cards + [ext_cards_shown],
+                                 show_progress="hidden")
+
+        def apply_ext_lang(lang: str):
+            """
+            Inputs: lang (str) - the newly picked language.
+            Output: list - the 🧩 Extensions button, page texts, cards, window titles and
+            every component an extension asked to re-label (its build() list).
+            """
+            L = lambda key, **kw: t(lang, key, **kw)
+            out = [gr.update(value=L("extensions")), L("ext_heading"),
+                   L("ext_sub" if ext_mgr.extensions or ext_mgr.broken else "ext_none",
+                     dir=ext_dir)]
+            out += [ext_card_html(ext, lang) for ext in ext_mgr.extensions]
+            out += [gr.update(value=ext.name(lang)) for ext in ext_mgr.extensions]
+            out += [ext_head_html(ext, lang) for ext in ext_mgr.extensions]
+            for ext in ext_mgr.extensions:
+                out += [gr.update(label=L("ext_tutorial"), visible=bool(ext.tutorial(lang))),
+                        ext.tutorial(lang)]
+            for _, relabel in ext_lang_parts:
+                try:
+                    out.append(relabel(lang))
+                except Exception:
+                    out.append(gr.update())
+            return out
+
+        lang_in.change(apply_ext_lang, inputs=lang_in,
+                       outputs=[ext_btn, ext_head_md, ext_sub_md, *ext_cards, *ext_hits, *ext_titles,
+                                *[c for pair in ext_tutorials for c in pair],
+                                *[comp for comp, _ in ext_lang_parts]])
+
+        # ------- ⚙️ Settings: language (above), font and Lean's Lake folders -------
+        def go_settings(style: str, lang: str, lake_text: str):
+            """
+            Inputs: style (str) - the picked font style; lang (str); lake_text (str) - the
+            Lake folders field.
+            Output: page updates showing the ⚙️ Settings page, the Font style list re-read
+            from gui/fonts/ (font files added meanwhile are offered) and the Lake folders'
+            status re-checked (folders created or removed meanwhile).
+            """
+            return (*pages(False, False, False, False, False, False, False, False, True),
+                    gr.update(choices=font_style_choices(lang),
+                              value=clean_font(None, style)[1]),
+                    lake_dirs_status(lake_text, lang))
+
+        def set_lake_dirs(text: str, lang: str) -> str:
+            """
+            Inputs: text (str) - the Lake folders field (one folder per line); lang (str).
+            Output: str - the folders' status (lake_dirs_status). The list is saved in
+            gui/settings.json (save_lake_dirs), where the Lean checks read it.
+            """
+            save_lake_dirs(text)
+            return lake_dirs_status(text, lang)
 
         def set_font(size, style, lang: str):
             """
@@ -4984,10 +5768,25 @@ def build_ui() -> gr.Blocks:
             save_font(size, style)
             return app_font_css(size, style), tutorial_html(lang, size, style)
 
-        settings_btn.click(toggle_settings, inputs=[settings_open, font_style_in, lang_in],
-                           outputs=[settings_open, settings_panel, font_style_in])
-        settings_close.click(lambda: (False, gr.update(visible=False)),
-                             outputs=[settings_open, settings_panel])
+        def apply_lake_lang(lang: str, lake_text: str):
+            """
+            Inputs: lang (str) - newly picked language; lake_text (str) - the Lake folders
+            field.
+            Output: (Lake folders field labels, its status, how-to title, how-to text) in
+            that language (the folders typed are kept; the how-to stays open or folded).
+            """
+            return (gr.update(label=t(lang, "lake_dirs"), placeholder=t(lang, "lake_dirs_ph")),
+                    lake_dirs_status(lake_text, lang),
+                    gr.update(label=t(lang, "lake_help_title")),
+                    t(lang, "lake_help"))
+
+        lang_in.change(apply_lake_lang, inputs=[lang_in, lake_dirs_in],
+                       outputs=[lake_dirs_in, lake_status_md, lake_help_acc, lake_help_md])
+        settings_btn.click(go_settings, inputs=[font_style_in, lang_in, lake_dirs_in],
+                           outputs=page_outputs + [font_style_in, lake_status_md])
+        settings_btn.click(lambda: False, outputs=console_open, show_progress="hidden")
+        lake_dirs_in.blur(set_lake_dirs, inputs=[lake_dirs_in, lang_in],
+                          outputs=lake_status_md, show_progress="hidden")
         for control in (font_size_in, font_style_in):
             control.change(set_font, inputs=[font_size_in, font_style_in, lang_in],
                            outputs=[font_css, tutorial_view], show_progress="hidden")
@@ -5245,10 +6044,10 @@ def build_ui() -> gr.Blocks:
             Inputs: name (str) - the preset picked in the window; llm, mode (str) - the
             form's current LLM and Claude mode; lang (str).
             Output: (window, LLM radio, mode switch, sync field, title field, form heading,
-            hint, switched) - step 1 of loading a preset. For a Claude project-mode preset
-            (preset_is_project) the form is first switched to the Claude project card, as
-            if Claude and Project had been clicked: LLM = Claude, the mode switch shown and
-            set to Project (its change event flips the card with FLIP_JS), "Files to sync"
+            hint, switched) - step 1 of loading a preset. For a project-mode preset
+            (preset_is_project) the form is first switched to that LLM's project card, as
+            if the LLM and Project had been clicked: LLM = the preset's (Claude / GLM), the
+            mode switch shown and set to Project (its change event flips the card with FLIP_JS), "Files to sync"
             shown, the title relabelled "Project name", the project heading and hint; the
             window closes so the flip can be seen. switched (bool) is True when the form was
             not in project mode yet (apply_preset then waits for the flip). Any other preset,
@@ -5258,7 +6057,7 @@ def build_ui() -> gr.Blocks:
             if not preset_is_project(preset):
                 return (*[gr.update()] * 7, False)
             switched = not is_project_mode(llm, mode)
-            return (gr.update(visible=False), gr.update(value="Claude"),
+            return (gr.update(visible=False), gr.update(value=preset["llm"]),
                     gr.update(visible=True, value=PROJECT_MODE), gr.update(visible=True),
                     title_update(lang, PROJECT_MODE), t(lang, "head_project"),
                     gr.update(value=form_hint(PROJECT_MODE, lang)), switched)
@@ -5390,7 +6189,10 @@ if __name__ == "__main__":
     os.chdir(PROJECT_ROOT)
     FONTS_DIR.mkdir(exist_ok=True)      # gui/fonts/: font files for ⚙️ Settings
     install_exit_autosave()             # the form -> preset "autosave" when the app closes
-    build_ui().queue().launch(
+    atexit.register(lambda: extensions().stop_all())
+    app = build_ui()
+    extensions().start_all()            # turns on again the extensions that were on at quit
+    app.queue().launch(
         inbrowser=True,
         favicon_path=str(LOGO_PATH) if LOGO_PATH.is_file() else None,
         allowed_paths=[str(FONTS_DIR)],  # so the page can load the font files

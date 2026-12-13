@@ -164,8 +164,14 @@ class ChatGPTSession(ChatSession):
     # the whole chat in a hidden input instead (conversationState: JSON with
     # "messages": [{"id", "role", "content"}]), so the reply is read from there
     # (_get_unauth_response), with the reply's own Copy button as the fallback.
-    UNAUTH_STATE_SELECTOR = "form[data-logged-out] input[name='conversationState']"
-    UNAUTH_REPLY_COPY_SELECTOR = "[data-assistant-message-actions] button[data-copy-message]"
+    UNAUTH_STATE_SELECTOR = "input[name='conversationState']"
+    # Any of these on the page = the logged-out layout (_unauth_layout).
+    UNAUTH_MARKERS = ("form[data-logged-out], form[action*='/unauth'], "
+                      "input[name='conversationState'], button[aria-label='Copy response']")
+    # The reply's Copy button, by its label first (your own prompt's is labelled
+    # differently), then by the reply's action bar.
+    UNAUTH_REPLY_COPY_SELECTOR = ("button[aria-label='Copy response'], "
+                                  "[data-assistant-message-actions] button[data-copy-message]")
     # "Chat stopped unexpectedly" (with Retry) under the composer: the reply failed.
     UNAUTH_FAILED_SELECTOR = "[data-composer-submission-status]:not([hidden])"
 
@@ -843,8 +849,9 @@ class ChatGPTSession(ChatSession):
         # not send then: wait for any running generation to end before filling.
         await self.wait_not_generating(self.RESPONSE_TIMEOUT_SEC * 1000)
 
-        # The logged-out layout (UNAUTH_STATE_SELECTOR) is sent the same way, but its
-        # reply is read by _get_unauth_response.
+        # The logged-out layout (UNAUTH_MARKERS) is sent the same way, but its reply is
+        # read by _get_unauth_response. Checked again after the send: the page can
+        # switch to that layout only then.
         unauth = await self._unauth_layout()
 
         # Think mode on before the prompt goes in (it can be off again in any chat).
@@ -890,7 +897,7 @@ class ChatGPTSession(ChatSession):
         before = await self._turn_keys() | self._seen_turn_keys
         # Logged out: the messages and reply Copy buttons already there, so only a
         # reply that comes after this send is taken.
-        unauth_before = await self._unauth_snapshot() if unauth else None
+        unauth_before = await self._unauth_snapshot()
 
         print(f"[ChatGPT] Sending; then waiting for reply #{index + 1}.")
 
@@ -903,7 +910,7 @@ class ChatGPTSession(ChatSession):
             return await self._resend_in_new_chat(prompt_text, "after sending")
         if _retried:            # first prompt of the new chat is out: record its URL
             await self._note_new_chat_url()
-        if unauth_before is not None:
+        if unauth or await self._unauth_layout():
             return await self._get_unauth_response(index, prompt_text, unauth_before)
 
         # The turn holding THIS prompt, read now while the chat is at the bottom: the
@@ -924,11 +931,12 @@ class ChatGPTSession(ChatSession):
     async def _unauth_layout(self) -> bool:
         """
         Inputs: none.
-        Output: bool - True when the page is the logged-out layout (its form holds the
-        conversationState input, UNAUTH_STATE_SELECTOR). Never raises.
+        Output: bool - True when the page is the logged-out layout: it shows any of
+        UNAUTH_MARKERS (the logged-out form, its conversationState input, a "Copy
+        response" button). Never raises.
         """
         try:
-            return await self.page.locator(self.UNAUTH_STATE_SELECTOR).count() > 0
+            return await self.page.locator(self.UNAUTH_MARKERS).count() > 0
         except Exception:
             return False
 
@@ -959,11 +967,40 @@ class ChatGPTSession(ChatSession):
         """
         Inputs: none.
         Output: dict - {"ids": ids of the messages already in conversationState,
-        "copies": reply Copy buttons already on the page}: taken right before a send,
-        so the reply to it is the first one not counted here.
+        "copies": reply Copy buttons already on the page}: taken right before every
+        send (cheap; empty on the signed-in layout), so the reply to it is the first one
+        not counted here.
         """
         return {"ids": {str(m.get("id")) for m in await self._unauth_messages()},
                 "copies": await self._unauth_copy_count()}
+
+    async def _describe_unauth(self, before: dict) -> str:
+        """
+        Inputs: before (dict) - the _unauth_snapshot() taken before the send.
+        Output: str - for the timeout error: the page URL, how many elements match each
+        selector the logged-out path uses, the messages in conversationState (role and
+        length) against those before, and whether a stop button is shown. Never raises.
+        """
+        lines = [f"URL: {self.page.url}"]
+        for name in ("UNAUTH_MARKERS", "UNAUTH_STATE_SELECTOR", "UNAUTH_REPLY_COPY_SELECTOR",
+                     "UNAUTH_FAILED_SELECTOR"):
+            try:
+                n = await self.page.locator(getattr(self, name)).count()
+            except Exception as e:
+                n = f"error ({e})"
+            lines.append(f"  {name}: {n} match(es)")
+        msgs = await self._unauth_messages()
+        lines.append(f"  conversationState: {len(msgs)} message(s) now, "
+                     f"{len(before.get('ids', ()))} before; copy buttons before: "
+                     f"{before.get('copies')}")
+        for m in msgs[-4:]:
+            lines.append(f"    {m.get('role')}: {len(str(m.get('content') or ''))} chars"
+                         f"{'' if str(m.get('id')) in before.get('ids', ()) else ' (new)'}")
+        try:
+            lines.append(f"  generating (stop button shown): {await self._generating()}")
+        except Exception:
+            pass
+        return "\n".join(lines)
 
     async def _get_unauth_response(self, index: int, prompt_text: str | None,
                                    before: dict) -> str:
@@ -1022,7 +1059,8 @@ class ChatGPTSession(ChatSession):
             raise RuntimeError(
                 f"Timed out after {self.RESPONSE_TIMEOUT_SEC}s waiting for ChatGPT reply "
                 f"#{index + 1} on the logged-out page (no new assistant message in "
-                "conversationState and no new 'Copy response' button).")
+                "conversationState and no new 'Copy response' button).\n"
+                + await self._describe_unauth(before))
         if self.same_as_prompt(text, prompt_text):
             raise RuntimeError(
                 f"Reading ChatGPT reply #{index + 1} on the logged-out page gave back the "
