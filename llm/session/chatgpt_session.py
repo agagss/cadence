@@ -679,67 +679,69 @@ class ChatGPTSession(ChatSession):
             print(f"[Hang] Could not capture the stack: {exc}")
 
     async def _recover_hung_page(self) -> None:
-        """
-        Inputs: none.
-        Output: None. If the page draws no frame: brings it to front, waits up to
-        PAGE_HANG_GRACE_SEC for it to recover, and if it is still frozen prints what it
-        is running (_dump_hang_stack), opens the same chat in a new tab, makes that tab
-        self.page, closes the frozen one (killing its renderer) and waits for the
-        composer. Raises RuntimeError if the new tab is not usable either. Only call
-        while no prompt is being sent (nothing is lost by reopening the chat).
-        """
-        if await self._page_responsive():
-            return
-        await self.raise_tab()              # nothing with BACKGROUND_WINDOW
-
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.PAGE_HANG_GRACE_SEC
-        print("[ChatGPT] Page not responding; waiting for it to recover...")
-        while loop.time() < deadline:
+            """
+            Inputs: none.
+            Output: None. If the page draws no frame: brings it to front, waits up to
+            PAGE_HANG_GRACE_SEC for it to recover, and if it is still frozen prints what it
+            is running (_dump_hang_stack), opens the same chat in a new tab, makes that tab
+            self.page, closes the frozen one (killing its renderer) and waits for the
+            composer. Raises RuntimeError if the new tab is not usable either. Only call
+            while no prompt is being sent (nothing is lost by reopening the chat).
+            """
             if await self._page_responsive():
-                print("[ChatGPT] Page recovered by itself.")
                 return
-            await asyncio.sleep(1)
+            await self.raise_tab()              # nothing with BACKGROUND_WINDOW
 
-        await self._dump_hang_stack()
-        url = self.page.url
-        print(f"[ChatGPT] Page frozen for {self.PAGE_HANG_GRACE_SEC}s; "
-              "reopening the chat in a new tab.")
-        old = self.page
-        # The new tab becomes self.page BEFORE the old one closes, so the GUI's
-        # browser watcher never sees a closed self.page.
-        self.page = await self.context.new_page()
-        try:
-            await asyncio.wait_for(old.close(run_before_unload=False), timeout=10)
-        except Exception:
-            pass
-        await self.page.goto(url, wait_until="domcontentloaded")
-        await self.get_composer()
-        if not await self._page_responsive():
-            raise RuntimeError("ChatGPT page is still unresponsive after reopening the chat.")
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self.PAGE_HANG_GRACE_SEC
+            print("[ChatGPT] Page not responding; waiting for it to recover...")
+            while loop.time() < deadline:
+                if await self._page_responsive():
+                    print("[ChatGPT] Page recovered by itself.")
+                    return
+                await asyncio.sleep(1)
 
-    # ------------------------------------------------------------------
-    # "Think" mode: composer "+" -> "Thinking", checked by the "Think" pill
+            await self._dump_hang_stack()
+            url = self.page.url
+            print(f"[ChatGPT] Page frozen for {self.PAGE_HANG_GRACE_SEC}s; "
+                  "reopening the chat in a new tab.")
+            old = self.page
+            # The new tab becomes self.page BEFORE the old one closes, so the GUI's
+            # browser watcher never sees a closed self.page.
+            self.page = await self.context.new_page()
+            try:
+                await asyncio.wait_for(old.close(run_before_unload=False), timeout=10)
+            except Exception:
+                pass
+            await self.page.goto(url, wait_until="domcontentloaded")
+            await self.get_composer()
+            if not await self._page_responsive():
+                raise RuntimeError("ChatGPT page is still unresponsive after reopening the chat.")
+
+# ------------------------------------------------------------------
+    # "Think" mode: composer "Think" toggle button (aria-pressed="true")
+    # or composer "+" -> "Thinking", checked by the "Think" pill
     # ------------------------------------------------------------------
     async def _thinking_enabled(self, wait_sec: float = 0) -> bool:
         """
         Inputs: wait_sec (float) - most time to wait for the mode to show as on.
-        Output: bool - True when the composer shows a visible "Think" pill with
-        aria-pressed="true". Never raises.
+        Output: bool - True when the composer shows a visible "Think" toggle or
+        pill with aria-pressed="true". Never raises.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait_sec
         while True:
             try:
-                pill = self.page.locator("button[aria-pressed='true']").filter(
+                think_btn = self.page.locator("button[aria-pressed='true']").filter(
                     has_text=self.THINK_PILL_RE).first
-                if await pill.is_visible():
+                if await think_btn.is_visible():
                     return True
             except Exception:
                 pass
             if loop.time() >= deadline:
                 return False
             await asyncio.sleep(0.5)
+
 
     async def _click_thinking_item(self) -> bool:
         """
@@ -767,33 +769,58 @@ class ChatGPTSession(ChatSession):
         return False
 
     async def _ensure_thinking(self) -> bool:
+            """
+            Inputs: none.
+            Output: bool - True when "Think" mode is on (aria-pressed="true").
+            Before each round's prompt is sent, checks if "Think" is already
+            active; when off (aria-pressed="false" or absent), clicks the direct
+            "Think" toggle if visible, otherwise clicks "+" and "Thinking", then
+            verifies aria-pressed="true" up to THINK_TRIES times. False (with a
+            message) when every try failed; the prompt is then sent without it.
+            Never raises.
+            """
+            if await self._thinking_enabled():
+                return True
+            for attempt in range(1, self.THINK_TRIES + 1):
+                try:
+                    direct_btn = self.page.locator("button[aria-pressed='false']").filter(
+                        has_text=self.THINK_PILL_RE).first
+                    if await direct_btn.is_visible():
+                        if not await self.click_unfocused(direct_btn):
+                            raise RuntimeError("the 'Think' toggle button could not be clicked")
+                        selected = False
+                    else:
+                        selected = await self._click_thinking_item()
+                    if selected or await self._thinking_enabled(self.THINK_CHECK_SEC):
+                        print(f"[ChatGPT] Think mode is on (try {attempt}).")
+                        return True
+                    why = "the 'Think' button did not show as pressed (aria-pressed='true')"
+                except Exception as e:
+                    why = str(e).splitlines()[0] if str(e) else type(e).__name__
+                print(f"[ChatGPT] Think mode not enabled, try {attempt}/{self.THINK_TRIES}: "
+                      f"{why}")
+                try:                      # close a menu left open before the next try
+                    await self.page.keyboard.press("Escape")
+                    await asyncio.sleep(0.5)
+                except Exception:
+                    pass
+            print("[ChatGPT] Could not enable Think mode; sending without it.")
+            return False
+
+    async def _before_send_click(self) -> None:
         """
         Inputs: none.
-        Output: bool - True when "Think" mode is on. When it is off: clicks "+" and
-        "Thinking", then checks that it really is on, THINK_TRIES tries in all.
-        False (with a message) when every try failed; the prompt is then sent
-        without it. Never raises.
+        Output: None. Run by ChatSession.submit_prompt right before Send is clicked, after
+        the prompt is pasted and PRE_SEND_WAIT_SEC passed: "Think" mode is checked once
+        more and switched on again if it went off (_ensure_thinking), so every round's
+        prompt, and every part of a split one, goes out with it. The logged-out layout
+        has no Think mode and is skipped. Never raises.
         """
-        if await self._thinking_enabled():
-            return True
-        for attempt in range(1, self.THINK_TRIES + 1):
-            try:
-                selected = await self._click_thinking_item()
-                if selected or await self._thinking_enabled(self.THINK_CHECK_SEC):
-                    print(f"[ChatGPT] Think mode is on (try {attempt}).")
-                    return True
-                why = "the 'Think' button did not show as pressed"
-            except Exception as e:
-                why = str(e).splitlines()[0] if str(e) else type(e).__name__
-            print(f"[ChatGPT] Think mode not enabled, try {attempt}/{self.THINK_TRIES}: "
-                  f"{why}")
-            try:                      # close a menu left open before the next try
-                await self.page.keyboard.press("Escape")
-                await asyncio.sleep(0.5)
-            except Exception:
-                pass
-        print("[ChatGPT] Could not enable Think mode; sending without it.")
-        return False
+        try:
+            if not await self._unauth_layout():
+                await self._ensure_thinking()
+        except Exception as e:
+            print(f"[ChatGPT] Think check before Send failed: {e}")
 
     async def send_prompt(self, prompt_text: str, _retried: bool = False,
                           _keep_text: str = "") -> str:

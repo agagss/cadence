@@ -47,8 +47,32 @@ You don't need an API key. It drives the normal chat website with your own login
 - **🖥 Console.** Everything the app prints (runs, extensions, errors with their tracebacks)
   live in the GUI, all of it or errors only. It is also written to `log/console.log`, and
   **Open in system terminal** follows that file in a terminal window.
+- **Thinking always on.** ChatGPT's **Think** and DeepSeek's **DeepThink** are switched on
+  before every prompt and checked once more right before Send is clicked.
+- **Touhou webtab pet.** A random Touhou character sits in the corner of the page: drag it
+  anywhere (it stays where you drop it), click it to make it talk. Turn it on or off in
+  **⚙️ Settings**; **⬇ Download pet sprites** there (or `python gui/pet_sprites.py`) fetches
+  free fan-made sprites (see [Pet sprites](#pet-sprites)).
 - English and Chinese interface, a choice of font size and style (your own fonts too), and a
   built-in 📖 Tutorial page.
+
+## Pet sprites
+
+The pet's pictures are not shipped with Cadence. **⚙️ Settings → ⬇ Download pet sprites**, or
+
+```bash
+python gui/pet_sprites.py            # only what is missing; --force replaces them
+```
+
+saves them to `gui/media/pet/sprites/` (credits in `CREDITS.txt` there). It takes the
+[Touhou 16x16 Mini Pack](https://reale-ly.itch.io/touhou-mini-pack) by Majstek (free for
+non-commercial use, credit "Majstek"), and for what is still missing the CC0
+[Touhou Fumo Factory](https://opengameart.org/content/touhou-fumo-factory) by Jaysa. If
+itch.io refuses the automatic download, download the pack's `.zip` in your browser and run
+`python gui/pet_sprites.py --zip <the .zip>` (any pack works: files are matched by
+character name, e.g. `Reimu.png`). With Pillow (it comes with Gradio) the sprites are
+trimmed, scaled up sharply and get a mirrored pose for dragging. Without sprites, the pet
+shows a plain colored square.
 
 ## Project layout
 

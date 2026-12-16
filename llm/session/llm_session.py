@@ -1362,6 +1362,17 @@ class ChatSession(ReplyProtocol, ABC):
                 await blocked()            # raises if a banner explains the failure
             return None
 
+    async def _before_send_click(self) -> None:
+        """
+        Inputs: none.
+        Output: None. Run by submit_prompt right before every Send click (or Enter), after
+        the prompt is pasted: a session overrides it to make sure a per-prompt mode is
+        still on (ChatGPT's Think, DeepSeek's DeepThink), since a site can switch it off
+        between rounds or while the prompt is pasted. Does nothing here; an override must
+        never raise.
+        """
+        return None
+
     async def submit_prompt(self, composer, also=None, blocked=None,
                             what: str = "prompt") -> str:
         """
@@ -1372,7 +1383,9 @@ class ChatSession(ReplyProtocol, ABC):
         each: find a Send button (SEND_BUTTON_WAIT_SEC, all selectors together;
         nudge the composer and look once more if none), click it, else press Enter;
         then wait SEND_CONFIRM_SEC for proof. First waits PRE_SEND_WAIT_SEC (the
-        prompt is already pasted). Before a retry, re-checks for
+        prompt is already pasted); right before each click, _before_send_click makes sure
+        the session's per-prompt mode (ChatGPT Think, DeepSeek DeepThink) is on. Before a
+        retry, re-checks for
         SEND_RECHECK_SEC whether the last attempt went out late, so a prompt is never
         sent twice. Raises RuntimeError after the last failed attempt.
         """
@@ -1389,6 +1402,12 @@ class ChatSession(ReplyProtocol, ABC):
                     print(f"[{tag}] Prompt went out late ({how}).")
                     return how
                 await self._nudge_composer(composer)
+
+            try:                               # per-prompt modes on (Think, DeepThink)
+                await self._before_send_click()
+            except Exception as e:
+                print(f"[{tag}] Mode check before Send failed: {e}")
+            self.ensure_running()
 
             button = await self.find_send_button()
             if button is None:

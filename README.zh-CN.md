@@ -23,7 +23,21 @@ Cadence 通过本地网页界面运行 LLM 编程智能体。你描述一个任�
 - **项目模式（Claude、GLM）**：先把文件同步到 claude.ai 或 chat.z.ai 项目，再在项目内开始对话。
 - **扩展**：左侧栏的 **🧩 扩展**以卡片列出附加功能，每张卡片打开它自己的小窗口。**⚡ 快速提问**：在任意程序中选中文字，按 Alt+A，LLM 就把解释写进你所选文件夹中主题相符的 `.tex` 文件。
 - **🖥 控制台**：在界面中实时查看应用的所有输出（运行、扩展、错误及其堆栈跟踪），可只看错误。输出同时写入 `log/console.log`，**在系统终端中打开**会在终端窗口中持续显示该文件。
+- **始终开启思考**：ChatGPT 的 **Think** 和 DeepSeek 的 **DeepThink** 在每条提示前开启，并在点击发送前再检查一次。
+- **东方网页宠物**：页面角落随机出现一个东方角色：可以拖到任意位置（松手后停在那里），点击它会说话。在 **⚙️ 设置**中开启或关闭；那里的 **⬇ 下载宠物图片**（或 `python gui/pet_sprites.py`）会下载免费的同人图片（见[宠物图片](#宠物图片)）。
 - 中英文界面，可选字号和字体（也可以用你自己的字体），内置 📖 教程页面。
+
+## 宠物图片
+
+宠物的图片不随 Cadence 提供。点击 **⚙️ 设置 → ⬇ 下载宠物图片**，或运行
+
+```bash
+python gui/pet_sprites.py            # 只下载缺少的；--force 全部替换
+```
+
+图片保存在 `gui/media/pet/sprites/`（出处写在其中的 `CREDITS.txt`）。它使用 Majstek 的
+[Touhou 16x16 Mini Pack](https://reale-ly.itch.io/touhou-mini-pack)（非商业用途免费，需署名 “Majstek”），仍缺少的再用 Jaysa 的 CC0 素材
+[Touhou Fumo Factory](https://opengameart.org/content/touhou-fumo-factory)。如果 itch.io 拒绝自动下载，请在浏览器中下载该素材包的 `.zip`，再运行 `python gui/pet_sprites.py --zip <该 .zip>`（任何素材包都可以：按角色名匹配文件，例如 `Reimu.png`）。装有 Pillow（随 Gradio 一起安装）时，图片会被裁边、清晰放大，并生成一个镜像的拖动姿势。没有图片时，宠物显示为一个纯色方块。
 
 ## 项目结构
 

@@ -44,6 +44,11 @@ class DeepSeekSession(ChatSession):
                             ":not(:has(svg path[d^='M2 4.88']))")
     SEND_BUTTON_SELECTORS = [SEND_BUTTON_SELECTOR]    # used by ChatSession.submit_prompt
     TOGGLE_SELECTOR = "div.ds-toggle-button"          # "DeepThink", "Search"
+    # The toggles' text in the English and the Chinese page.
+    TOGGLE_TEXT = {
+        "DeepThink": re.compile(r"Deep\s*Think|深度思考", re.I),
+        "Search": re.compile(r"Search|联网搜索", re.I),
+    }
     TOGGLE_TRIES = 3                  # the first try and 2 more (as ChatGPT's Think)
     TOGGLE_CHECK_SEC = 5              # per try: wait for the toggle, then for its new state
 
@@ -84,7 +89,7 @@ class DeepSeekSession(ChatSession):
         debug_port: int | None = None,
         agent_skill: str | None = None,
         chat_title: str | None = None,
-        deep_think: bool | None = None,
+        deep_think: bool | None = True,
         web_search: bool | None = None,
     ):
         """
@@ -93,8 +98,9 @@ class DeepSeekSession(ChatSession):
         (str|Path|None) - that profile, default ~/.config/playwright-chrome-deepseek;
         debug_port (int|None) - CDP port, None = 9225; agent_skill (str|None);
         chat_title (str|None); deep_think, web_search (bool|None) - turn the
-        DeepThink / Search toggles on or off before every prompt; None leaves them
-        as they are.
+        DeepThink / Search toggles on or off before every prompt (checked again right
+        before Send: _before_send_click); None leaves them as they are. DeepThink is
+        on by default.
         Output: None (configures the instance).
         """
         super().__init__(
@@ -158,7 +164,8 @@ class DeepSeekSession(ChatSession):
             return
         want = "true" if on else "false"
         state = "on" if on else "off"
-        button = self.page.locator(self.TOGGLE_SELECTOR, has_text=label).first
+        button = self.page.locator(self.TOGGLE_SELECTOR,
+                                   has_text=self.TOGGLE_TEXT.get(label, label)).first
         for attempt in range(1, self.TOGGLE_TRIES + 1):
             self.ensure_running()
             try:
@@ -189,6 +196,16 @@ class DeepSeekSession(ChatSession):
         disabled marker, e.g. while attachments upload), else True.
         """
         return "ds-button--disabled" not in (await button.get_attribute("class") or "")
+
+    async def _before_send_click(self) -> None:
+        """
+        Inputs: none.
+        Output: None. Run by ChatSession.submit_prompt right before Send is clicked, after
+        the prompt is pasted: DeepThink is set once more (on by default, see deep_think),
+        so every round's prompt goes out with it even when the page switched it off.
+        Never raises (_set_toggle only prints).
+        """
+        await self._set_toggle("DeepThink", self.deep_think)
 
     # ------------------------------------------------------------------
     # Prompt / response

@@ -37,6 +37,8 @@ GNOME_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys"
 GNOME_KEY_PATH = ("/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/"
                   "cadence-quick-ask/")
 GNOME_BINDINGS = {"alt+a": "<Alt>a", "ctrl+alt+a": "<Control><Alt>a"}
+LOG_FILE = PROJECT_ROOT / "log" / "quick_ask_shortcut.log"   # one block per command run
+LOG_MAX = 200_000                                            # bytes; then started afresh
 
 
 def shortcut_command() -> str:
@@ -239,18 +241,72 @@ def setup_gnome_shortcut(trigger: str = "alt+a") -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------- the command
+def log(text: str) -> None:
+    """
+    Inputs: text (str).
+    Output: None. Appends a timed line to LOG_FILE (log/quick_ask_shortcut.log), started
+    afresh past LOG_MAX bytes; errors ignored. Shows what happened when the desktop ran
+    this command, where no terminal shows its output.
+    """
+    from datetime import datetime
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        mode = "w" if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_MAX else "a"
+        with open(LOG_FILE, mode, encoding="utf-8") as fh:
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {text}\n")
+    except OSError:
+        pass
+
+
+def fix_x_env() -> list[str]:
+    """
+    Inputs: none.
+    Output: list[str] - what was filled in. Linux: a command started by the desktop's
+    own service (a GNOME custom shortcut) may lack DISPLAY / XAUTHORITY - on Wayland,
+    XWayland starts on demand and that service is never told - so xclip / xsel could not
+    read the selection. DISPLAY then comes from the X sockets in /tmp/.X11-unix (the
+    lowest number), XAUTHORITY from GNOME's XWayland key in /run/user/<uid>
+    (.mutter-Xwaylandauth.*, the newest).
+    """
+    filled = []
+    if not os.environ.get("DISPLAY"):
+        nums = sorted(int(p.name[1:]) for p in Path("/tmp/.X11-unix").glob("X*")
+                      if p.name[1:].isdigit())
+        if nums:
+            os.environ["DISPLAY"] = f":{nums[0]}"
+            filled.append(f"DISPLAY={os.environ['DISPLAY']}")
+    if not os.environ.get("XAUTHORITY") and hasattr(os, "getuid"):
+        keys = sorted(Path(f"/run/user/{os.getuid()}").glob(".mutter-Xwaylandauth.*"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+        if keys:
+            os.environ["XAUTHORITY"] = str(keys[0])
+            filled.append(f"XAUTHORITY={keys[0]}")
+    return filled
+
+
 def read_selection() -> str:
     """
     Inputs: none.
     Output: str - the text selected now: the PRIMARY selection on Linux (xclip, xsel or
-    wl-paste, in the desktop session this command runs in); elsewhere copied with
-    Ctrl+C / Cmd+C (listener.copy_selection). "" when nothing is selected.
+    wl-paste, in the desktop session this command runs in; fix_x_env first); elsewhere
+    copied with Ctrl+C / Cmd+C (listener.copy_selection). "" when nothing is selected.
+    Every step is logged (log()).
     """
     sys.path.insert(0, str(PROJECT_ROOT))
     from extensions.quick_ask import listener
     if sys.platform.startswith("linux"):
+        filled = fix_x_env()
+        log("env: " + ", ".join(f"{k}={os.environ.get(k, '-')}" for k in
+                                ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE"))
+            + (f" (filled in: {', '.join(filled)})" if filled else ""))
         cmd = listener.primary_command()
-        return (listener.run_text(cmd, timeout=3.0) or "") if cmd else ""
+        if not cmd:
+            log("no selection reader can run here (xclip / xsel need DISPLAY, wl-paste "
+                "needs WAYLAND_DISPLAY)")
+            return ""
+        text = listener.run_text(cmd, timeout=3.0)
+        log(f"{cmd[0]}: " + ("failed" if text is None else f"{len(text)} chars"))
+        return text or ""
     import time
     return listener.copy_selection(lambda: time.sleep(0.3))
 
@@ -258,6 +314,9 @@ def read_selection() -> str:
 def notify(text: str) -> None:
     """Inputs: text (str). Output: None. A desktop notification where notify-send exists."""
     print(f"[Quick Ask] {text}")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        os.environ.update({k: v for k, v in session_env().items()
+                           if k == "DBUS_SESSION_BUS_ADDRESS"})
     if shutil.which("notify-send"):
         subprocess.Popen(["notify-send", "-a", "Cadence", "⚡ Quick Ask", text],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -269,13 +328,20 @@ def main() -> int:
     Output: int - exit code. Sends the selection to the running Cadence; tells the user
     (notification) when Quick Ask is off or nothing is selected.
     """
+    log(f"run (python {sys.executable}, cwd {os.getcwd()})")
     try:
         token = TOKEN_FILE.read_text(encoding="utf-8").strip()
     except OSError:
+        log("no token: Quick Ask is off")
         notify("Quick Ask is off: turn it on in Cadence (🧩 Extensions → ⚡ Quick Ask).")
         return 1
-    text = read_selection()
+    try:
+        text = read_selection()
+    except Exception as exc:
+        log(f"reading the selection failed: {type(exc).__name__}: {exc}")
+        raise
     if not text.strip():
+        log("nothing selected")
         notify("Nothing is selected: select some text first.")
         return 1
     try:
@@ -283,12 +349,15 @@ def main() -> int:
             conn.sendall(json.dumps({"token": token, "text": text}).encode("utf-8"))
             conn.shutdown(socket.SHUT_WR)
             answer = conn.recv(64)
-    except OSError:
+    except OSError as exc:
+        log(f"cannot reach Cadence on 127.0.0.1:{SHORTCUT_PORT}: {exc}")
         notify("Cadence is not running, or Quick Ask is off.")
         return 1
     if answer != b"ok":
+        log(f"Cadence answered {answer!r}")
         notify("Cadence refused the ask: turn Quick Ask off and on again.")
         return 1
+    log("sent to Cadence: ok")
     return 0
 
 

@@ -30,27 +30,22 @@ Centre   : - New run   -> LLM, task, input root folder (+ its Include / Ignore /
                           Claude and GLM: a Normal / Project switch - project mode runs the task
                           in a new chat inside a claude.ai / chat.z.ai project, after syncing
                           files to it)
-           - LLM name  -> every saved session (log/<chat title>/<session>/session_meta.json)
-           - a session -> the whole history of its chat title as a chat
+- LLM name  -> every saved session (log/<chat title>/<session>/session_meta.json)
+- a session -> the whole history of its chat title as a chat
                           (log/<chat title>/history.jsonl), shown from where it starts
-           - 🔍 detail -> a session's session_meta.json and its title's meta.json as a
+- 🔍 detail -> a session's session_meta.json and its title's meta.json as a
                           Key / Value table (← Back returns)
-           - Tutorial  -> the how-to page (in the font picked in ⚙️ Settings)
-           - 🖥 Console -> everything the app prints (runs, extensions, errors and their
+- Tutorial  -> the how-to page (in the font picked in ⚙️ Settings)
+- 🖥 Console -> everything the app prints (runs, extensions, errors and their
                           tracebacks) live, all of it or only errors / warnings; it is
                           also written to log/console.log, and "Open in system terminal"
                           follows that file in a terminal window of this machine
-           - ⚙️ Settings -> the language (English / 中文), the font size and the font style
+- ⚙️ Settings -> the language (English / 中文), the font size and the font style
                           of the whole page (built-in styles or font files dropped in
                           gui/fonts/: gui/appearance.py) and Lean's Lake folders (the
                           Lean check's fallback for imports plain `lean` cannot find:
                           agents/lean_agent.py), all remembered in gui/settings.json
-           - ⚙️ Settings -> the language (English / 中文), the font size and the font style
-                          of the whole page (built-in styles or font files dropped in
-                          gui/fonts/: gui/appearance.py) and Lean's Lake folders (the
-                          Lean check's fallback for imports plain `lean` cannot find:
-                          agents/lean_agent.py), all remembered in gui/settings.json
-           - 🧩 Extensions -> one card per extension in extensions/ (extensions/manager.py);
+- 🧩 Extensions -> one card per extension in extensions/ (extensions/manager.py);
                           a card opens that extension's own small window over the page
                           (e.g. ⚡ Quick Ask: select text anywhere, press "a" twice, and the
                           LLM explains it into a .tex file of a chosen folder)
@@ -92,10 +87,16 @@ from local.docker_env import (DEFAULT_VERSIONS, IMAGE_KINDS,   # noqa: E402
 try:                                    # gui/ as a package (python -m gui.gui) ...
     from gui.appearance import (FONT_SIZES, FONTS_DIR, app_font_css,       # noqa: E402
                                 clean_font, font_style_choices)
+    from gui.touhou_pet import (PET_JS, load_pet_enabled, pet_css,          # noqa: E402
+                                pet_html, pick_random_character, save_pet_enabled)
+    from gui.pet_sprites import download_sprites                # noqa: E402
     from gui.tutorial import tutorial_html                     # noqa: E402
 except ImportError:                     # ... or run as a script (gui/ is sys.path[0])
     from appearance import (FONT_SIZES, FONTS_DIR, app_font_css,           # noqa: E402
                             clean_font, font_style_choices)
+    from touhou_pet import (PET_JS, load_pet_enabled, pet_css,              # noqa: E402
+                            pet_html, pick_random_character, save_pet_enabled)
+    from pet_sprites import download_sprites                    # noqa: E402
     from tutorial import tutorial_html                         # noqa: E402
 from extensions.base import ExtensionHost                      # noqa: E402
 from extensions.manager import ExtensionManager                # noqa: E402
@@ -4678,6 +4679,15 @@ def build_ui() -> gr.Blocks:
     lang0 = load_lang()
     ignore0 = default_ignore()
     font_size0, font_style0 = load_font()
+    pet_enabled0 = load_pet_enabled()
+    pet_char0 = pick_random_character()
+
+    def pet_toggle_label(lang: str) -> str:
+        return "桌面宠物（随机东方角色，可拖动/点击）" if lang == "zh" else "Touhou webtab pet (random character, drag & click)"
+
+    def pet_dl_label(lang: str) -> str:
+        """Inputs: lang (str). Output: str - the sprite download button's text."""
+        return "⬇ 下载宠物图片" if lang == "zh" else "⬇ Download pet sprites"
 
     def T(key: str, **kw) -> str:
         """Inputs: key (str), kw - placeholders. Output: str - key's text in the start language."""
@@ -4703,6 +4713,9 @@ def build_ui() -> gr.Blocks:
                 elem_id="console-css")
         # The font picked in ⚙️ Settings, for the whole page (re-written when it changes).
         font_css = gr.HTML(app_font_css(font_size0, font_style0), elem_id="font-css")
+        pet_style_html = gr.HTML(pet_css(pet_enabled0), elem_id="touhou-pet-style-host")
+        pet_widget_html = gr.HTML(pet_html(pet_enabled0, lang0, pet_char0),
+                                  elem_id="touhou-pet-widget-host")
 
         sessions_state = gr.State([])
         llm_state = gr.State("ChatGPT")
@@ -4723,6 +4736,7 @@ def build_ui() -> gr.Blocks:
         docker_rows_view = gr.State(0)   # +1 = re-draw the version rows (not on every key)
         more_tasks = gr.State([])        # the added task boxes' texts (list[str])
         more_tasks_view = gr.State(0)    # +1 = re-draw those boxes (not on every key)
+        pet_char_state = gr.State(pet_char0)
 
         # The ⚙️ Settings controls the other pages listen to (the language above all) are
         # made here, before those pages, and placed on the ⚙️ Settings page (render()).
@@ -4732,6 +4746,8 @@ def build_ui() -> gr.Blocks:
                                  value=font_size0, label=T("font_size"), render=False)
         font_style_in = gr.Dropdown(font_style_choices(lang0), value=font_style0,
                                     label=T("font_style"), interactive=True, render=False)
+        pet_enabled_in = gr.Checkbox(value=pet_enabled0, label=pet_toggle_label(lang0),
+                                     interactive=True, render=False)
 
         with gr.Row(equal_height=False):
             # ---------------- left bar ----------------
@@ -4749,7 +4765,7 @@ def build_ui() -> gr.Blocks:
                 ext_btn = gr.Button(T("extensions"), elem_id="extensions-btn")
                 console_btn = gr.Button(T("console"), elem_id="console-btn")
                 settings_btn = gr.Button(T("settings"), elem_id="settings-btn")
-                quit_btn =gr.Button(T("quit"), variant="stop", size="sm", elem_id="quit-btn")
+                quit_btn = gr.Button(T("quit"), variant="stop", size="sm", elem_id="quit-btn")
                 # Shown by ⏻ Quit: the question and its answers, all in the page (no
                 # browser dialog), so "Yes" goes straight to the server.
                 with gr.Column(visible=False) as quit_box:
@@ -5128,6 +5144,11 @@ def build_ui() -> gr.Blocks:
                     font_size_in.render()
                     font_style_in.render()
                     font_note_md = gr.Markdown(T("font_note", dir=FONTS_DIR))
+                    with gr.Row(equal_height=True):
+                        pet_enabled_in.render()
+                        pet_dl_btn = gr.Button(pet_dl_label(lang0), size="sm", scale=0,
+                                               min_width=190)
+                    pet_dl_md = gr.Markdown("")
                     lake_dirs0 = "\n".join(load_lake_dirs())
                     lake_dirs_in = gr.Textbox(value=lake_dirs0, label=T("lake_dirs"),
                                               placeholder=T("lake_dirs_ph"),
@@ -5299,7 +5320,7 @@ def build_ui() -> gr.Blocks:
 
         # ---------------- language ----------------
         def apply_lang(lang, llm, mode, task, prompt, hist_llm, sessions, selected,
-                       font_size=None, font_style=None):
+                       font_size=None, font_style=None, pet_enabled=True, pet_char=None):
             """
             Inputs: lang (str) - newly picked language; llm, mode, task (str) - form values
             (they decide the mode-dependent texts); prompt (str) - the Agent prompt field;
@@ -5329,6 +5350,9 @@ def build_ui() -> gr.Blocks:
                                          choices=font_style_choices(lang),
                                          value=clean_font(font_size, font_style)[1]),
                 font_note_md: L("font_note", dir=FONTS_DIR),
+                pet_enabled_in: gr.update(label=pet_toggle_label(lang)),
+                pet_dl_btn: gr.update(value=pet_dl_label(lang)),
+                pet_widget_html: pet_html(bool(pet_enabled), lang, pet_char),
                 form_head: L("head_project" if mode == PROJECT_MODE else "head_normal"),
                 save_preset_btn: gr.update(value=L("save_preset")),
                 load_preset_btn: gr.update(value=L("load_preset")),
@@ -5386,7 +5410,9 @@ def build_ui() -> gr.Blocks:
 
         lang_outputs = [lang_in, app_title_md, new_btn, records_acc, tutorial_btn,
                         tutorial_view, settings_btn, settings_head_md, font_size_in,
-                        font_style_in, font_note_md, form_head, save_preset_btn,
+                        font_style_in, font_note_md, pet_enabled_in, pet_dl_btn,
+                        pet_widget_html,
+                        form_head, save_preset_btn,
                         load_preset_btn, preset_name_in, preset_group_in, preset_save_ok,
                         preset_save_cancel,
                         llm_in, mode_in, task_in, add_task_btn, root_in, output_in, include_in,
@@ -5399,789 +5425,603 @@ def build_ui() -> gr.Blocks:
                         load_head_md,
                         preset_list_md, quit_btn, preset_move_new_in, preset_move_new_btn,
                         preset_del_yes, preset_del_no, quit_ask_md, quit_yes_btn, quit_no_btn]
-        lang_in.change(apply_lang,
-                       inputs=[lang_in, llm_in, mode_in, task_in, prompt_in,
-                               llm_state, sessions_state, selected_state,
-                               font_size_in, font_style_in],
-                       outputs=lang_outputs)
 
-        # ---------------- navigation ----------------
-        def go_form():
-            """Inputs: none. Output: page visibility updates showing the New run page."""
-            return pages(True, False, False)
+        # The form values: start_run's argument order (run_inputs) and PRESET_FIELDS order
+        # (preset_inputs; save_preset / preset_updates / remember_form rely on it).
+        run_inputs = [llm_in, task_in, root_in, output_in, title_in, prompt_in,
+                      login_in, headless_in, delete_in, retries_in, mode_in, sync_in,
+                      lang_in, ignore_in, ignore_auto, include_in, docker_in,
+                      docker_vmode_in, docker_rows, tests_in, more_tasks,
+                      local_url_in, local_model_in]
+        preset_inputs = [llm_in, task_in, root_in, output_in, title_in, prompt_in,
+                         login_in, headless_in, delete_in, retries_in, mode_in, sync_in,
+                         ignore_in, include_in, docker_in, docker_vmode_in, docker_rows,
+                         tests_in, more_tasks, local_url_in, local_model_in]
+        hide = lambda: gr.update(visible=False)   # noqa: E731
+        show = lambda: gr.update(visible=True)    # noqa: E731
 
-        def go_tutorial():
-            """Inputs: none. Output: page visibility updates showing the Tutorial page."""
-            return pages(False, False, False, False, True)
-
-        def go_history(llm: str, lang: str = DEFAULT_LANG):
+        def page(**which) -> tuple:
             """
-            Inputs: llm (str) - "ChatGPT", "Claude", "Gemini" or "DeepSeek"; lang (str) -
-            language.
-            Output: page updates + heading, subtitle, title table rows, session list, llm,
-            cleared selection, Delete/Confirm/Cancel/Select-all button states, cleared
-            confirmation text and pending list.
+            Inputs: which - the one centre page to show (pages()'s keyword, e.g. hist=True).
+            Output: tuple of page_outputs updates showing only that page.
             """
-            sessions = load_sessions(LLMS[llm])
-            # Selection and any pending confirmation are reset every time the list is rebuilt.
-            return (*pages(False, True, False), t(lang, "hist_heading", llm=llm),
-                    hist_sub_text(lang, llm, sessions),
-                    history_rows(sessions, [], lang), sessions, llm,
-                    [], gr.update(value=t(lang, "delete_sel", n=0)),
-                    gr.update(visible=False), gr.update(visible=False), "", None,
-                    gr.update(value=select_all_label(sessions, [], lang)))
+            flags = dict(form=False, hist=False, chat=False)
+            flags.update(which)
+            return pages(**flags)
 
-        hist_outputs = page_outputs + [hist_title, hist_sub, hist_df, sessions_state, llm_state,
-                                       selected_state, del_btn, confirm_btn, cancel_btn,
-                                       confirm_md, pending_state, sel_all_btn]
+        # ---------------- left navigation ----------------
+        new_btn.click(lambda: page(form=True), outputs=page_outputs, show_progress="hidden")
+        tutorial_btn.click(lambda: page(tutorial=True), outputs=page_outputs,
+                           show_progress="hidden")
+        settings_btn.click(lambda: page(settings=True), outputs=page_outputs,
+                           show_progress="hidden")
 
-        def open_chat(sessions, llm, selected, lang, evt: gr.SelectData):
+        # ---------------- 🤖 Session records (one LLM's titles) ----------------
+        hist_outputs = [*page_outputs, llm_state, sessions_state, selected_state, hist_title,
+                        hist_sub, hist_df, sel_all_btn, del_btn, confirm_btn, cancel_btn,
+                        confirm_md, del_status]
+
+        def open_hist(llm: str, lang: str, status: str = ""):
             """
-            Inputs: sessions (list[dict]) - rows currently listed; llm (str);
-            selected (list[str]) - title folder names ticked for deletion; lang (str);
-            evt (gr.SelectData) - the clicked table cell.
-            Output: page updates + chat heading, chat messages, opened session, table rows,
-            selection, the Delete button label, the Select-all button label, the meta page's
-            heading and table, and the chat marker (session_marker; "" unless a chat is
-            opened). Clicking the ☐/☑ cell toggles the tick of that row's TITLE (every
-            session of it: a title is deleted as a whole), the "🔍 See detail" cell
-            (DETAIL_COL) shows the session's session_meta.json and its title's meta.json;
-            clicking anywhere else on the row opens the whole chat of its title, scrolled
-            to where this session starts (SCROLL_TO_SESSION_JS, chained after this).
+            Inputs: llm (str) - the LLM whose records to list; lang (str); status (str) -
+            message for the status line.
+            Output: tuple for hist_outputs - the records page of that LLM, re-read from
+            log/, nothing ticked, the delete question hidden.
             """
+            try:
+                sessions = load_sessions(LLMS.get(llm, ""))
+            except Exception as exc:
+                sessions, status = [], f"⚠️ {short_error(exc)}"
+            return (*page(hist=True), llm, sessions, [], t(lang, "hist_heading", llm=llm),
+                    hist_sub_text(lang, llm, sessions), history_rows(sessions, [], lang),
+                    gr.update(value=select_all_label(sessions, [], lang)),
+                    gr.update(value=t(lang, "delete_sel", n=0)), hide(), hide(), "", status)
+
+        for llm_name, btn in llm_btns.items():
+            btn.click(lambda lg, name=llm_name: open_hist(name, lg), inputs=[lang_in],
+                      outputs=hist_outputs, show_progress="hidden")
+        hist_refresh.click(open_hist, inputs=[llm_state, lang_in], outputs=hist_outputs,
+                           show_progress="hidden")
+        back_btn.click(open_hist, inputs=[llm_state, lang_in], outputs=hist_outputs,
+                       show_progress="hidden")
+        meta_back_btn.click(open_hist, inputs=[llm_state, lang_in], outputs=hist_outputs,
+                            show_progress="hidden")
+
+        def tick_outputs(sessions, selected, lang):
+            """
+            Inputs: sessions (list[dict]); selected (list[str]); lang (str).
+            Output: (selected, table rows, Select all label, Delete label).
+            """
+            return (selected, history_rows(sessions, selected, lang),
+                    gr.update(value=select_all_label(sessions, selected, lang)),
+                    gr.update(value=t(lang, "delete_sel", n=len(selected))))
+
+        cell_outputs = [*page_outputs, selected_state, hist_df, sel_all_btn, del_btn,
+                        session_state, chat_title, chatbot, chat_marker, meta_title, meta_df]
+
+        def on_cell(sessions, selected, lang, evt: gr.SelectData):
+            """
+            Inputs: sessions (list[dict]) - rows listed; selected (list[str]); lang (str);
+            evt - the clicked cell.
+            Output: tuple for cell_outputs. The tick column ticks / unticks the row's title;
+            "🔍 See detail" opens the meta page; any other cell (but ⏪ Restore, handled by
+            history_view) opens the session's chat. A click on an empty row does nothing.
+            """
+            keep = (gr.update(),) * len(cell_outputs)
+            idx = evt.index if isinstance(evt.index, (list, tuple)) else [evt.index, -1]
+            row_i, col = (idx + [-1, -1])[:2]
+            sessions, selected = sessions or [], list(selected or [])
+            if col == RESTORE_COL:
+                return keep
             row = getattr(evt, "row_value", None)
-            session = None
-            if row and len(row) >= 5:
-                session = next((s for s in sessions
-                                if s.get("key", Path(s["dir"]).name) == row[4]), None)
+            if not row and isinstance(row_i, int):
+                rows = history_rows(sessions, selected, lang)
+                row = rows[row_i] if 0 <= row_i < len(rows) else None
+            session = next((s for s in sessions if row and len(row) > 4
+                            and s.get("key") == row[4]), None)
             if session is None:
-                idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
-                session = sessions[idx] if 0 <= idx < len(sessions) else None
-            # table, selection, Delete button, Select-all button, meta page unchanged
-            keep = (gr.update(), selected, gr.update(), gr.update(), gr.update(), gr.update())
-            if session is None:
-                return (*pages(False, True, False), gr.update(), gr.update(), gr.update(),
-                        *keep, "")
+                return keep
+            if col == 0:
+                key = title_key(session)
+                selected = ([k for k in selected if k != key] if key in selected
+                            else selected + [key])
+                return (*(gr.update(),) * len(page_outputs),
+                        *tick_outputs(sessions, selected, lang), *(gr.update(),) * 6)
+            if col == DETAIL_COL:
+                return (*page(meta=True), *(gr.update(),) * 4, session, gr.update(),
+                        gr.update(), gr.update(), meta_heading(session, lang),
+                        meta_rows(session, lang))
+            return (*page(chat=True), *(gr.update(),) * 4, session,
+                    meta_heading(session, lang),
+                    session_chat(session, messages_format, lang),
+                    session_marker(session.get("session", ""), lang),
+                    gr.update(), gr.update())
 
-            col = evt.index[1] if isinstance(evt.index, (list, tuple)) and len(evt.index) > 1 else 1
-            if col == RESTORE_COL or getattr(evt, "value", None) in history_view.cell_texts():
-                # the ⏪ Restore cell: history_view.wire opens that page, nothing changes here
-                return (*[gr.update()] * len(page_outputs), gr.update(), gr.update(),
-                        gr.update(), *keep, "")
-            if col == DETAIL_COL or getattr(evt, "value", None) == t(lang, "see_detail"):
-                return (*pages(False, False, False, True), gr.update(), gr.update(), session,
-                        gr.update(), selected, gr.update(), gr.update(),
-                        meta_heading(session, lang), meta_rows(session, lang), "")
-            # The tick cell: detect it by column OR by its value, whichever this Gradio version gives.
-            if col == 0 or getattr(evt, "value", None) in ("☐", "☑"):
-                name = title_key(session)
-                selected = ([n for n in selected if n != name] if name in selected
-                            else list(selected) + [name])
-                return (*pages(False, True, False), gr.update(), gr.update(), gr.update(),
-                        history_rows(sessions, selected, lang), selected,
-                        gr.update(value=t(lang, "delete_sel", n=len(selected))),
-                        gr.update(value=select_all_label(sessions, selected, lang)),
-                        gr.update(), gr.update(), "")
-
-            heading = (f"### {session['title']}\n"
-                       f"{fmt_time(session['time'])} · {t(lang, 'rounds_n', n=session['rounds'])}"
-                       f" · `{session.get('title_dir') or session['dir']}`")
-            chat = session_chat(session, messages_format, lang)
-            marker = (session_marker(session.get("session") or Path(session["dir"]).name)
-                      if session.get("kind") != "sync" else "")
-            return (*pages(False, False, True), heading, chat, session, *keep, marker)
-
-        def toggle_select_all(sessions, selected, lang):
-            """
-            Inputs: sessions (list[dict]) - rows listed; selected (list[str]) - ticked
-            title folder names; lang (str).
-            Output: table rows, new selection, Delete button label, Select-all button label.
-            Ticks every listed title, or clears the ticks when all are already ticked.
-            """
-            names = list(dict.fromkeys(title_key(s) for s in sessions))
-            new = [] if names and set(names) <= set(selected) else names
-            return (history_rows(sessions, new, lang), new,
-                    gr.update(value=t(lang, "delete_sel", n=len(new))),
-                    gr.update(value=select_all_label(sessions, new, lang)))
+        hist_df.select(on_cell, inputs=[sessions_state, selected_state, lang_in],
+                       outputs=cell_outputs, show_progress="hidden"
+                       ).then(None, inputs=[chat_marker], js=SCROLL_TO_SESSION_JS)
 
         def refresh_chat(session, lang):
-            """
-            Inputs: session (dict | None) - the open conversation; lang (str).
-            Output: chat messages re-read from history.jsonl (a run may still be adding rounds).
-            """
-            if not session:
-                return gr.update()
-            return session_chat(session, messages_format, lang)
+            """Inputs: session (dict | None); lang (str). Output: the chat re-read."""
+            return session_chat(session, messages_format, lang) if session else gr.update()
 
-        def reset_prompt(lang: str):
-            """Inputs: lang (str). Output: str - the combined prompt in that language."""
-            return default_prompt(lang)
+        chat_refresh.click(refresh_chat, inputs=[session_state, lang_in], outputs=chatbot,
+                           show_progress="hidden")
 
-        def refresh_ignore(root_s: str, ignore: list, auto: list):
+        def select_all(sessions, selected, lang):
             """
-            Inputs: root_s (str) - the Input root folder field; ignore (list[str]) - the
-            Ignore chips; auto (list[str]) - their last automatic value.
-            Output: (Ignore picker update, new auto value). While the picker still holds
-            the automatic value (the user has not added or removed a chip), it gets the
-            default chips for the languages found in the root now; an edited list is left
-            alone.
+            Inputs: sessions, selected, lang. Output: tick_outputs - every listed title
+            ticked, or none when all already were.
             """
-            if chip_values(ignore) != chip_values(auto):
-                return gr.update(), auto
-            new = default_ignore(input_kinds(root_s))
-            return chips_update(new, IGNORE_SUGGESTIONS), new
+            names = list(dict.fromkeys(title_key(s) for s in sessions or []))
+            all_on = bool(names) and set(names) <= set(selected or [])
+            return tick_outputs(sessions or [], [] if all_on else names, lang)
 
-        def reset_ignore(root_s: str):
-            """
-            Inputs: root_s (str) - the Input root folder field.
-            Output: (Ignore picker update, new auto value) - the default chips for the
-            languages found in the root; the list counts as unedited again.
-            """
-            new = default_ignore(input_kinds(root_s))
-            return chips_update(new, IGNORE_SUGGESTIONS), new
+        sel_all_btn.click(select_all, inputs=[sessions_state, selected_state, lang_in],
+                          outputs=[selected_state, hist_df, sel_all_btn, del_btn],
+                          show_progress="hidden")
 
-        def clear_include():
-            """Inputs: none. Output: gr.update - the Include picker emptied (= everything)."""
-            return chips_update([], INCLUDE_SUGGESTIONS)
+        def ask_delete(sessions, selected, llm, lang):
+            """
+            Inputs: sessions, selected, llm, lang.
+            Output: (Confirm, Cancel, question, status) - asks before deleting the ticked
+            titles; a note when nothing is ticked.
+            """
+            if not selected:
+                return hide(), hide(), "", t(lang, "tick_first")
+            picked = [s for s in sessions or [] if title_key(s) in selected]
+            syncs = sum(1 for s in picked if s.get("kind") == "sync")
+            titles = "\n".join(f"- {name}" for name in selected)
+            return (show(), show(), t(lang, "ask_delete", n=len(selected), llm=llm,
+                                      syncs=syncs, titles=titles), "")
 
-        def on_llm_change(llm: str, mode: str):
-            """
-            Inputs: llm (str) - newly selected LLM; mode (str) - current mode.
-            Output: gr.update for the mode switch: shown (its value untouched, so a preset
-            that sets LLM and mode together keeps its mode) for a PROJECT_LLMS LLM (Claude,
-            GLM); hidden and reset to Normal for the others, which flips the card back.
-            """
-            if llm in PROJECT_LLMS:
-                return gr.update(visible=True)
-            return gr.update(visible=False, value=NORMAL_MODE)
+        del_btn.click(ask_delete, inputs=[sessions_state, selected_state, llm_state, lang_in],
+                      outputs=[confirm_btn, cancel_btn, confirm_md, del_status],
+                      show_progress="hidden")
+        cancel_btn.click(lambda: (hide(), hide(), ""),
+                         outputs=[confirm_btn, cancel_btn, confirm_md], show_progress="hidden")
 
-        def on_llm_login(llm: str, lang: str):
+        def confirm_delete(sessions, selected, llm, lang, login, headless, force):
             """
-            Inputs: llm (str) - newly selected LLM; lang (str).
-            Output: gr.update for the "Login to LLM" box (login_update): ticked and locked
-            for Claude / DeepSeek (LOGIN_REQUIRED), clickable again for ChatGPT / Gemini /
-            GLM.
+            Inputs: the listed sessions, the ticked titles, the LLM, lang, the browser boxes
+            and "force". Output: open_hist() after deleting those titles (delete_sessions),
+            its message in the status line.
             """
-            return login_update(llm, lang)
+            picked = [dict(s, llm=llm) for s in sessions or [] if title_key(s) in (selected or [])]
+            try:
+                message = delete_sessions(picked, login, headless, force) if picked else ""
+            except Exception as exc:
+                message = f"⚠️ {short_error(exc)}"
+            return open_hist(llm, lang, message)
 
-        def on_mode_change(mode: str, lang: str):
-            """
-            Inputs: mode (str) - NORMAL_MODE or PROJECT_MODE; lang (str).
-            Output: updates for the sync field (shown in project mode), the title field
-            (label becomes "Project name (required)"), the form heading and the hint.
-            Waits FLIP_SWAP_DELAY first so the fields change while FLIP_JS has the card
-            edge-on.
-            """
-            time.sleep(FLIP_SWAP_DELAY)
-            project = mode == PROJECT_MODE
-            head = t(lang, "head_project" if project else "head_normal")
-            return (gr.update(visible=project), title_update(lang, mode), head,
-                    form_hint(mode, lang))
+        confirm_btn.click(confirm_delete,
+                          inputs=[sessions_state, selected_state, llm_state, lang_in,
+                                  login_in, headless_in, force_in],
+                          outputs=hist_outputs)
 
-        new_btn.click(go_form, outputs=page_outputs)
-        tutorial_btn.click(go_tutorial, outputs=page_outputs)
+        # ---------------- ⏪ Restore page (gui/history_view.py) ----------------
+        history_view.wire(
+            restore_ui, hist_df=hist_df, sessions_state=sessions_state, llm_state=llm_state,
+            lang_in=lang_in, page_outputs=page_outputs,
+            show_page=lambda: page(restore=True),
+            back_outputs=hist_outputs, go_back=open_hist, restore_col=RESTORE_COL,
+            busy=lambda folder: folder in active_session_dirs(), fmt_time=fmt_time)
 
-        # ---- 🧩 Extensions: the page, its cards and their windows ----
-        def go_extensions(lang: str):
-            """
-            Inputs: lang (str).
-            Output: page updates showing the 🧩 Extensions page + its cards re-read (state).
-            """
-            return (*pages(False, False, False, False, False, False, True),
-                    *[ext_card_html(ext, lang) for ext in ext_mgr.extensions])
+        # ---------------- 🧩 Extensions ----------------
+        def open_ext_page(lang):
+            """Inputs: lang (str). Output: the Extensions page with its cards re-drawn."""
+            return (*page(ext=True), *[ext_card_html(e, lang) for e in ext_mgr.extensions])
 
-        ext_btn.click(go_extensions, inputs=lang_in, outputs=page_outputs + ext_cards)
+        ext_btn.click(open_ext_page, inputs=[lang_in], outputs=[*page_outputs, *ext_cards],
+                      show_progress="hidden")
+        for i, hit in enumerate(ext_hits):
+            hit.click(lambda i=i: [gr.update(visible=j == i) for j in range(len(ext_windows))],
+                      outputs=ext_windows, show_progress="hidden")
 
-        # ---- 🖥 Console: the page, its live box, Clear and the system terminal ----
-        def console_view(mode: str, lang: str) -> str:
-            """
-            Inputs: mode (str) - "all" or "err"; lang (str).
-            Output: str - the Console buffer as shown in that mode (a note when empty).
-            """
-            text = console_text(errors_only=mode == "err")
-            if text.strip():
-                return text
-            return t(lang, "console_no_err" if mode == "err" else "console_empty")
+        def relabel_ext(lang):
+            """Inputs: lang (str). Output: every card, button, title and tutorial in lang."""
+            out = []
+            for e in ext_mgr.extensions:
+                out += [ext_card_html(e, lang), gr.update(value=e.name(lang)),
+                        ext_head_html(e, lang)]
+            for (acc, _md), e in zip(ext_tutorials, ext_mgr.extensions):
+                text = e.tutorial(lang)
+                out += [gr.update(label=t(lang, "ext_tutorial"), visible=bool(text)), text]
+            return (t(lang, "ext_heading"),
+                    t(lang, "ext_sub" if ext_mgr.extensions or ext_mgr.broken else "ext_none",
+                      dir=ext_dir), *out)
 
-        def go_console(mode: str, lang: str):
-            """
-            Inputs: mode (str); lang (str).
-            Output: page updates showing 🖥 Console, its box filled, the revision shown.
-            """
-            rev = console_rev()
-            return (*pages(False, False, False, False, False, False, False, True),
-                    console_view(mode, lang), rev, True)
+        ext_relabel_out = []
+        for card, hit, head in zip(ext_cards, ext_hits, ext_titles):
+            ext_relabel_out += [card, hit, head]
+        for acc, md in ext_tutorials:
+            ext_relabel_out += [acc, md]
+        lang_in.change(relabel_ext, inputs=[lang_in],
+                       outputs=[ext_head_md, ext_sub_md, *ext_relabel_out],
+                       show_progress="hidden")
 
-        console_btn.click(go_console, inputs=[console_filter, lang_in],
-                          outputs=page_outputs + [console_box, console_seen, console_open])
-        # Any other left-bar button leaves the page: the box then stops refreshing.
-        for other in (new_btn, tutorial_btn, ext_btn, *llm_btns.values()):
-            other.click(lambda: False, outputs=console_open, show_progress="hidden")
-
-        def console_tick(mode: str, lang: str, seen: int, is_open: bool):
+        # ---------------- 🖥 Console ----------------
+        def console_view(flt, lang):
             """
-            Inputs: mode (str); lang (str); seen (int) - the revision the box shows;
-            is_open (bool) - the Console page is shown.
-            Output: (box, revision) - the box re-filled only while the page is shown and
-            something was printed since (otherwise no change, so scrolling back up is
-            not disturbed and nothing is sent while the page is hidden).
+            Inputs: flt (str) - "all" or "err"; lang (str).
+            Output: str - the Console buffer (only errors / warnings for "err"), or a note
+            when it is empty.
             """
-            rev = console_rev()
-            if not is_open or rev == seen:
-                return gr.update(), seen
-            return console_view(mode, lang), rev
+            errors_only = flt == "err"
+            text = console_text(errors_only)
+            return text or t(lang, "console_no_err" if errors_only else "console_empty")
 
-        console_timer = gr.Timer(CONSOLE_POLL_SEC)
-        console_timer.tick(console_tick, inputs=[console_filter, lang_in, console_seen,
-                                                 console_open],
-                           outputs=[console_box, console_seen], show_progress="hidden")
-        console_filter.change(lambda m, lang: (console_view(m, lang), console_rev()),
+        console_btn.click(lambda flt, lg: (*page(console=True), True, console_view(flt, lg),
+                                           console_rev()),
+                          inputs=[console_filter, lang_in],
+                          outputs=[*page_outputs, console_open, console_box, console_seen],
+                          show_progress="hidden")
+        console_filter.change(lambda flt, lg: (console_view(flt, lg), console_rev()),
                               inputs=[console_filter, lang_in],
                               outputs=[console_box, console_seen], show_progress="hidden")
 
-        def do_console_clear(mode: str, lang: str):
-            """Inputs: mode, lang (str). Output: (box, revision) after emptying the buffer."""
+        def console_clear_ui(flt, lang):
+            """Inputs: flt, lang. Output: (box, revision) after emptying the buffer."""
             console_clear()
-            return console_view(mode, lang), console_rev()
+            return console_view(flt, lang), console_rev()
 
-        console_clear_btn.click(do_console_clear, inputs=[console_filter, lang_in],
-                                outputs=[console_box, console_seen])
+        console_clear_btn.click(console_clear_ui, inputs=[console_filter, lang_in],
+                                outputs=[console_box, console_seen], show_progress="hidden")
 
-        def do_console_term(lang: str) -> str:
-            """
-            Inputs: lang (str).
-            Output: str - which terminal was opened, or the command to run by hand.
-            """
+        def console_term_ui(lang):
+            """Inputs: lang (str). Output: str - what opening a terminal did."""
             term, cmd = open_console_terminal()
             if term:
                 return t(lang, "console_term_ok", term=term, path=CONSOLE_FILE)
             return t(lang, "console_term_none", cmd=cmd)
 
-        console_term_btn.click(do_console_term, inputs=lang_in, outputs=console_status)
+        console_term_btn.click(console_term_ui, inputs=[lang_in], outputs=console_status,
+                               show_progress="hidden")
 
-        def console_lang(lang: str, mode: str):
-            """Inputs: lang, mode (str). Output: the Console page's texts in that language."""
-            return (gr.update(value=t(lang, "console")), t(lang, "console_heading"),
-                    t(lang, "console_sub", path=CONSOLE_FILE),
-                    gr.update(label=t(lang, "console_show"), value=mode,
-                              choices=[(t(lang, "console_all"), "all"),
-                                       (t(lang, "console_err"), "err")]),
-                    gr.update(value=t(lang, "console_clear")),
-                    gr.update(value=t(lang, "console_term")))
-
-        lang_in.change(console_lang, inputs=[lang_in, console_filter],
-                       outputs=[console_btn, console_head_md, console_sub_md, console_filter,
-                                console_clear_btn, console_term_btn])
-
-        def open_ext_window(i: int):
+        def console_tick(is_open, seen, flt, lang):
             """
-            Inputs: i (int) - the clicked card's extension.
-            Output: tuple - one update per window: that extension's shown, the others
-            hidden. (A tuple, never a list: with a single window Gradio would take a
-            returned list as the Column's value and fail.)
+            Inputs: is_open (bool) - the Console page was opened; seen (int) - revision the
+            box shows; flt, lang. Output: (box, revision) - re-read only when it changed.
             """
-            ups = tuple(gr.update(visible=j == i) for j in range(len(ext_windows)))
-            return ups[0] if len(ups) == 1 else ups
+            rev = console_rev()
+            if not is_open or rev == seen:
+                return gr.update(), seen
+            return console_view(flt, lang), rev
 
-        for i, hit in enumerate(ext_hits):
-            hit.click(lambda i=i: open_ext_window(i), outputs=ext_windows,
-                      show_progress="hidden")
+        console_timer = gr.Timer(RUN_POLL_SEC)
+        console_timer.tick(console_tick,
+                           inputs=[console_open, console_seen, console_filter, lang_in],
+                           outputs=[console_box, console_seen], show_progress="hidden")
 
-        if ext_cards:
-            ext_cards_shown = gr.State([])   # the card labels this page shows now
-
-            def refresh_ext_cards(lang: str, shown: list):
-                """
-                Inputs: lang (str); shown (list[str]) - the labels this page shows now.
-                Output: the cards' updates - a new label only where it changed (an
-                extension turned on or off) - and the labels now shown.
-                """
-                labels = [ext_card_html(ext, lang) for ext in ext_mgr.extensions]
-                shown = list(shown or [])
-                ups = [gr.update(value=new) if i >= len(shown) or shown[i] != new
-                       else gr.update() for i, new in enumerate(labels)]
-                return (*ups, labels)
-
-            ext_cards_timer = gr.Timer(2.0)
-            ext_cards_timer.tick(refresh_ext_cards, inputs=[lang_in, ext_cards_shown],
-                                 outputs=ext_cards + [ext_cards_shown],
-                                 show_progress="hidden")
-
-        def apply_ext_lang(lang: str):
+        # ---------------- ⚙️ Settings: font, Lake folders ----------------
+        def on_font(size, style, lang):
             """
-            Inputs: lang (str) - the newly picked language.
-            Output: list - the 🧩 Extensions button, page texts, cards, window titles and
-            every component an extension asked to re-label (its build() list).
+            Inputs: size, style - the font picked; lang (str).
+            Output: (page font CSS, Tutorial page) - saved to gui/settings.json.
             """
-            L = lambda key, **kw: t(lang, key, **kw)
-            out = [gr.update(value=L("extensions")), L("ext_heading"),
-                   L("ext_sub" if ext_mgr.extensions or ext_mgr.broken else "ext_none",
-                     dir=ext_dir)]
-            out += [ext_card_html(ext, lang) for ext in ext_mgr.extensions]
-            out += [gr.update(value=ext.name(lang)) for ext in ext_mgr.extensions]
-            out += [ext_head_html(ext, lang) for ext in ext_mgr.extensions]
-            for ext in ext_mgr.extensions:
-                out += [gr.update(label=L("ext_tutorial"), visible=bool(ext.tutorial(lang))),
-                        ext.tutorial(lang)]
-            for _, relabel in ext_lang_parts:
-                try:
-                    out.append(relabel(lang))
-                except Exception:
-                    out.append(gr.update())
-            return out
+            save_font(size, style)
+            size, style = clean_font(size, style)
+            return app_font_css(size, style), tutorial_html(lang, size, style)
 
-        lang_in.change(apply_ext_lang, inputs=lang_in,
-                       outputs=[ext_btn, ext_head_md, ext_sub_md, *ext_cards, *ext_hits, *ext_titles,
-                                *[c for pair in ext_tutorials for c in pair],
-                                *[comp for comp, _ in ext_lang_parts]])
+        for ctrl in (font_size_in, font_style_in):
+            ctrl.change(on_font, inputs=[font_size_in, font_style_in, lang_in],
+                        outputs=[font_css, tutorial_view], show_progress="hidden")
 
-        # ------- ⚙️ Settings: language (above), font and Lean's Lake folders -------
-        def go_settings(style: str, lang: str, lake_text: str):
-            """
-            Inputs: style (str) - the picked font style; lang (str); lake_text (str) - the
-            Lake folders field.
-            Output: page updates showing the ⚙️ Settings page, the Font style list re-read
-            from gui/fonts/ (font files added meanwhile are offered) and the Lake folders'
-            status re-checked (folders created or removed meanwhile).
-            """
-            return (*pages(False, False, False, False, False, False, False, False, True),
-                    gr.update(choices=font_style_choices(lang),
-                              value=clean_font(None, style)[1]),
-                    lake_dirs_status(lake_text, lang))
-
-        def set_lake_dirs(text: str, lang: str) -> str:
-            """
-            Inputs: text (str) - the Lake folders field (one folder per line); lang (str).
-            Output: str - the folders' status (lake_dirs_status). The list is saved in
-            gui/settings.json (save_lake_dirs), where the Lean checks read it.
-            """
+        def on_lake(text, lang):
+            """Inputs: text (str) - the Lake folders; lang. Output: their status (saved)."""
             save_lake_dirs(text)
             return lake_dirs_status(text, lang)
 
-        def set_font(size, style, lang: str):
+        gr.on([lake_dirs_in.blur, lake_dirs_in.submit], on_lake,
+              inputs=[lake_dirs_in, lang_in], outputs=lake_status_md, show_progress="hidden")
+        lang_in.change(lambda lg: (gr.update(label=t(lg, "lake_dirs"),
+                                             placeholder=t(lg, "lake_dirs_ph")),
+                                   gr.update(label=t(lg, "lake_help_title")),
+                                   t(lg, "lake_help"),
+                                   t(lg, "console_heading"),
+                                   t(lg, "console_sub", path=CONSOLE_FILE)),
+                       inputs=[lang_in],
+                       outputs=[lake_dirs_in, lake_help_acc, lake_help_md,
+                                console_head_md, console_sub_md],
+                       show_progress="hidden")
+
+        # ---------------- ⏻ Quit ----------------
+        quit_btn.click(show, outputs=quit_box, show_progress="hidden")
+        quit_no_btn.click(hide, outputs=quit_box, show_progress="hidden")
+        quit_yes_btn.click(remember_form, inputs=preset_inputs, outputs=None,
+                           show_progress="hidden"
+                           ).then(quit_ui, outputs=quit_box, show_progress="hidden"
+                           ).then(None, inputs=[lang_in], js=GOODBYE_JS)
+
+        # ---------------- run & stop ----------------
+        run_btn.click(start_run, inputs=run_inputs, outputs=[status, runs_ids],
+                      show_progress="hidden")
+        stop_btn.click(stop_ui, inputs=[lang_in], outputs=status, show_progress="hidden")
+
+        # ---------------- the form: LLM, mode, folders ----------------
+        def on_llm(llm, mode, lang):
             """
-            Inputs: size (int | float) - the Font size slider; style (str) - the Font style
-            list; lang (str).
-            Output: (page font <style>, Tutorial page) - both re-rendered with that font.
-            The choice is saved in gui/settings.json (save_font).
+            Inputs: llm, mode, lang.
+            Output: (mode switch, Login box, Local LLM box) - the switch only for a
+            PROJECT_LLMS LLM (back to Normal for the others), Login locked for a
+            LOGIN_REQUIRED one, the server / model fields only for "Local".
             """
-            save_font(size, style)
-            return app_font_css(size, style), tutorial_html(lang, size, style)
+            has_project = llm in PROJECT_LLMS
+            return (gr.update(visible=has_project,
+                              value=mode if has_project else NORMAL_MODE),
+                    login_update(llm, lang), gr.update(visible=llm == "Local"))
 
-        def apply_lake_lang(lang: str, lake_text: str):
+        llm_in.change(on_llm, inputs=[llm_in, mode_in, lang_in],
+                      outputs=[mode_in, login_in, local_box], show_progress="hidden")
+
+        def on_mode(mode, lang):
             """
-            Inputs: lang (str) - newly picked language; lake_text (str) - the Lake folders
-            field.
-            Output: (Lake folders field labels, its status, how-to title, how-to text) in
-            that language (the folders typed are kept; the how-to stays open or folded).
+            Inputs: mode, lang (FLIP_JS has flipped the card already).
+            Output: (heading, hint, Title field, Files to sync field) for that mode.
             """
-            return (gr.update(label=t(lang, "lake_dirs"), placeholder=t(lang, "lake_dirs_ph")),
-                    lake_dirs_status(lake_text, lang),
-                    gr.update(label=t(lang, "lake_help_title")),
-                    t(lang, "lake_help"))
+            project = mode == PROJECT_MODE
+            return (t(lang, "head_project" if project else "head_normal"),
+                    form_hint(mode, lang), title_update(lang, mode),
+                    gr.update(visible=project))
 
-        lang_in.change(apply_lake_lang, inputs=[lang_in, lake_dirs_in],
-                       outputs=[lake_dirs_in, lake_status_md, lake_help_acc, lake_help_md])
-        settings_btn.click(go_settings, inputs=[font_style_in, lang_in, lake_dirs_in],
-                           outputs=page_outputs + [font_style_in, lake_status_md])
-        settings_btn.click(lambda: False, outputs=console_open, show_progress="hidden")
-        lake_dirs_in.blur(set_lake_dirs, inputs=[lake_dirs_in, lang_in],
-                          outputs=lake_status_md, show_progress="hidden")
-        for control in (font_size_in, font_style_in):
-            control.change(set_font, inputs=[font_size_in, font_style_in, lang_in],
-                           outputs=[font_css, tutorial_view], show_progress="hidden")
-        for name, btn in llm_btns.items():
-            btn.click(lambda lang, n=name: go_history(n, lang), inputs=lang_in,
-                      outputs=hist_outputs)
-        hist_refresh.click(go_history, inputs=[llm_state, lang_in], outputs=hist_outputs)
-        back_btn.click(go_history, inputs=[llm_state, lang_in], outputs=hist_outputs)
-        hist_df.select(open_chat, inputs=[sessions_state, llm_state, selected_state, lang_in],
-                       outputs=page_outputs + [chat_title, chatbot, session_state,
-                                               hist_df, selected_state, del_btn, sel_all_btn,
-                                               meta_title, meta_df, chat_marker]
-                       ).then(None, inputs=chat_marker, outputs=None, js=SCROLL_TO_SESSION_JS)
-        sel_all_btn.click(toggle_select_all, inputs=[sessions_state, selected_state, lang_in],
-                          outputs=[hist_df, selected_state, del_btn, sel_all_btn])
+        mode_in.change(on_mode, inputs=[mode_in, lang_in],
+                       outputs=[form_head, hint, title_in, sync_in], js=FLIP_JS,
+                       show_progress="hidden")
+        for ctrl in (llm_in, mode_in, task_in):
+            ctrl.change(run_btn_update, inputs=[lang_in, llm_in, mode_in, task_in],
+                        outputs=run_btn, show_progress="hidden")
 
-        def ask_delete(sessions, llm, selected, lang):
+        def on_root(root, ignore, auto, include, tests, lang):
             """
-            Inputs: sessions (list[dict]) - rows listed; llm (str); selected (list[str]) -
-            ticked title folder names; lang (str).
-            Output: Confirm button, Cancel button, confirmation text, pending sessions (every
-            listed session of the ticked titles), status. Shows the Confirm/Cancel buttons
-            next to Delete; nothing is deleted yet.
+            Inputs: the root field, the Ignore chips and their last automatic value, the
+            Include / Test chips, lang.
+            Output: (Ignore, its automatic value, collapsed summary) - an unedited Ignore
+            list follows the languages found in the new root.
             """
-            chosen = [{**s, "llm": llm} for s in sessions if title_key(s) in selected]
-            if not chosen:
-                return (gr.update(visible=False), gr.update(visible=False), "", None,
-                        t(lang, "tick_first"))
-            groups = title_groups(chosen)
-            titles = "\n".join(
-                f"- {g['title']} ({len(g['sessions'])} session(s), {g['kind']}, "
-                f"`{Path(g['title_dir']).name}`)" for g in groups)
-            n_sync = sum(1 for g in groups if g.get("kind") == "sync")
-            ask = t(lang, "ask_delete", n=len(groups), llm=llm, syncs=n_sync, titles=titles)
-            return gr.update(visible=True), gr.update(visible=True), ask, chosen, ""
+            summary = inputs_summary(root, include, ignore, lang, tests)
+            if auto == IGNORE_EDITED or chip_values(ignore) != chip_values(auto):
+                return gr.update(), auto, summary
+            new = default_ignore(input_kinds(root))
+            return (chips_update(new, IGNORE_SUGGESTIONS), new,
+                    inputs_summary(root, include, new, lang, tests))
 
-        def cancel_delete():
-            """Inputs: none. Output: hides Confirm/Cancel, clears the text and pending list."""
-            return gr.update(visible=False), gr.update(visible=False), "", None
+        gr.on([root_in.blur, root_in.submit], on_root,
+              inputs=[root_in, ignore_in, ignore_auto, include_in, tests_in, lang_in],
+              outputs=[ignore_in, ignore_auto, inputs_md], show_progress="hidden")
+        gr.on([include_in.change, ignore_in.change, tests_in.change],
+              lambda r, inc, ig, ts, lg: inputs_summary(r, inc, ig, lg, ts),
+              inputs=[root_in, include_in, ignore_in, tests_in, lang_in], outputs=inputs_md,
+              show_progress="hidden")
 
-        def confirm_delete(pending, llm, login, headless, force, lang):
+        root_browse.click(browse_folder, inputs=[root_in], outputs=root_in,
+                          show_progress="hidden"
+                          ).then(on_root,
+                                 inputs=[root_in, ignore_in, ignore_auto, include_in,
+                                         tests_in, lang_in],
+                                 outputs=[ignore_in, ignore_auto, inputs_md],
+                                 show_progress="hidden")
+        output_browse.click(browse_folder, inputs=[output_in], outputs=output_in,
+                            show_progress="hidden")
+        include_clear.click(lambda: chips_update([], INCLUDE_SUGGESTIONS), outputs=include_in,
+                            show_progress="hidden")
+
+        def reset_ignore(root):
+            """Inputs: root (str). Output: (Ignore chips, automatic value) - the defaults."""
+            new = default_ignore(input_kinds(root))
+            return chips_update(new, IGNORE_SUGGESTIONS), new
+
+        ignore_reset.click(reset_ignore, inputs=[root_in], outputs=[ignore_in, ignore_auto],
+                           show_progress="hidden")
+        tests_reset.click(lambda: chips_update(list(DEFAULT_TEST_FILES), TEST_FILE_SUGGESTIONS),
+                          outputs=tests_in, show_progress="hidden")
+
+        # ▾ / ▸ folds: the paths group, the input group (to a summary line), the prompt.
+        paths_btn.click(lambda o: (not o, gr.update(value="▸" if o else "▾"),
+                                   gr.update(visible=not o)),
+                        inputs=[paths_open], outputs=[paths_open, paths_btn, paths_box],
+                        show_progress="hidden")
+        inputs_btn.click(lambda o: (not o, gr.update(value="▸" if o else "▾"),
+                                    gr.update(visible=not o), gr.update(visible=o)),
+                         inputs=[inputs_open],
+                         outputs=[inputs_open, inputs_btn, inputs_box, inputs_md],
+                         show_progress="hidden")
+        prompt_btn.click(lambda o: (not o, gr.update(value="▸" if o else "▾"),
+                                    gr.update(visible=not o)),
+                         inputs=[prompt_open], outputs=[prompt_open, prompt_btn, prompt_box],
+                         show_progress="hidden")
+
+        gr.on([docker_in.change, docker_vmode_in.change], docker_visibility,
+              inputs=[docker_in, docker_vmode_in], outputs=[docker_vmode_in, docker_ver_box],
+              show_progress="hidden")
+
+        # Every form change is remembered, so Quit / Ctrl+C can save it as "autosave".
+        gr.on([c.change for c in preset_inputs], remember_form, inputs=preset_inputs,
+              outputs=None, show_progress="hidden", trigger_mode="always_last")
+        demo.load(remember_form, inputs=preset_inputs, outputs=None, show_progress="hidden")
+
+        # ---------------- presets: 💾 Save ----------------
+        def open_save(last):
             """
-            Inputs: pending (list[dict] | None) - sessions chosen in ask_delete(); llm (str);
-            login, headless, force (bool) - browser settings and the force checkbox; lang (str).
-            Output: refreshed title table (via go_history, which also clears the selection and
-            hides Confirm/Cancel) plus a status message listing each deletion's result.
-            """
-            message = delete_sessions(pending, login, headless, force)
-            return (*go_history(llm, lang), message)
-
-        del_btn.click(ask_delete, inputs=[sessions_state, llm_state, selected_state, lang_in],
-                      outputs=[confirm_btn, cancel_btn, confirm_md, pending_state, del_status])
-        cancel_btn.click(cancel_delete,
-                         outputs=[confirm_btn, cancel_btn, confirm_md, pending_state])
-        confirm_btn.click(confirm_delete,
-                          inputs=[pending_state, llm_state, login_in, headless_in, force_in,
-                                  lang_in],
-                          outputs=hist_outputs + [del_status])
-        chat_refresh.click(refresh_chat, inputs=[session_state, lang_in], outputs=chatbot)
-
-        # ---------------- 🔍 See detail: ← Back returns to the records list ----------------
-        meta_back_btn.click(go_history, inputs=[llm_state, lang_in], outputs=hist_outputs)
-
-        # ---- ⏪ Restore: a session's rounds, their diffs and the restore (history_view) ----
-        history_view.wire(
-            restore_ui, hist_df=hist_df, sessions_state=sessions_state, llm_state=llm_state,
-            lang_in=lang_in, page_outputs=page_outputs,
-            show_page=lambda: pages(False, False, False, False, False, True),
-            back_outputs=hist_outputs, go_back=go_history, restore_col=RESTORE_COL,
-            busy=lambda folder: folder in active_session_dirs(), fmt_time=fmt_time)
-
-        # ---- root / output pickers, and the Ignore defaults that follow the root ----
-        ignore_refresh = dict(fn=refresh_ignore,
-                              inputs=[root_in, ignore_in, ignore_auto],
-                              outputs=[ignore_in, ignore_auto])
-        root_in.blur(**ignore_refresh)
-        root_browse.click(browse_folder, inputs=root_in,
-                          outputs=root_in).then(**ignore_refresh)
-        output_browse.click(browse_folder, inputs=output_in, outputs=output_in)
-        ignore_reset.click(reset_ignore, inputs=root_in,
-                           outputs=[ignore_in, ignore_auto])
-        tests_reset.click(lambda: chips_update(DEFAULT_TEST_FILES, TEST_FILE_SUGGESTIONS),
-                          outputs=tests_in)
-
-        # ---- collapse / expand the input group (root, Include, Ignore, Test files) ----
-        def toggle_inputs(is_open: bool, root_s: str, include: list, ignore: list, lang: str,
-                          tests: list | None = None):
-            """
-            Inputs: is_open (bool) - whether the input group is shown; root_s (str), include,
-            ignore (list[str]) - its values; lang (str); tests (list[str] | None) - the
-            Test files chips.
-            Output: (new open flag, group visibility, summary line update, new arrow). A
-            collapsed group is replaced by one line naming the root and its pattern counts.
-            """
-            now_open = not is_open
-            return (now_open, gr.update(visible=now_open),
-                    gr.update(visible=not now_open,
-                              value=inputs_summary(root_s, include, ignore, lang, tests)),
-                    gr.update(value="▾" if now_open else "▸"))
-
-        def refresh_summary(root_s: str, include: list, ignore: list, lang: str,
-                            tests: list | None = None):
-            """
-            Inputs: root_s (str), include, ignore (list[str]) - the input group's values;
-            lang (str); tests (list[str] | None) - the Test files chips.
-            Output: gr.update - the collapsed summary line re-written (it stays current when
-            a preset or the language changes the group while it is collapsed).
-            """
-            return gr.update(value=inputs_summary(root_s, include, ignore, lang, tests))
-
-        inputs_btn.click(toggle_inputs,
-                         inputs=[inputs_open, root_in, include_in, ignore_in, lang_in, tests_in],
-                         outputs=[inputs_open, inputs_box, inputs_md, inputs_btn])
-        for field in (root_in, include_in, ignore_in, lang_in, tests_in):
-            field.change(refresh_summary,
-                         inputs=[root_in, include_in, ignore_in, lang_in, tests_in],
-                         outputs=inputs_md, show_progress="hidden")
-        include_clear.click(clear_include, outputs=include_in)
-
-        # ---------------- presets ----------------
-        preset_inputs = [llm_in, task_in, root_in, output_in, title_in, prompt_in, login_in,
-                         headless_in, delete_in, retries_in, mode_in, sync_in,
-                         ignore_in, include_in, docker_in, docker_vmode_in, docker_rows,
-                         tests_in, more_tasks, local_url_in, local_model_in]
-
-        # "Run in Docker" shows the Runtime version switch; Manual shows the version rows.
-        for control in (docker_in, docker_vmode_in):
-            control.change(docker_visibility, inputs=[docker_in, docker_vmode_in],
-                           outputs=[docker_vmode_in, docker_ver_box], show_progress="hidden")
-
-        # The server's copy of the form (FORM_SNAPSHOT), written as the autosave preset
-        # when the app shuts down: filled when the page loads, refreshed on every change.
-        for field in preset_inputs:
-            field.change(remember_form, inputs=preset_inputs, outputs=None,
-                         show_progress="hidden", queue=False)
-        demo.load(remember_form, inputs=preset_inputs, outputs=None, queue=False)
-
-        def open_save_preset(last: str, title: str):
-            """
-            Inputs: last (str) - the name of the preset loaded (or saved) last in this page;
-            title (str) - the Title / Project name field.
-            Output: name bar shown, its prefilled name, the Group picker (every existing
-            group offered, set to the last preset's group, else "misc") and a cleared preset
-            status. The name is the last preset's (so Save updates it in one click), else
-            the title, else empty.
+            Inputs: last (str) - the preset loaded / saved last.
+            Output: (name row, name, group picker, status) - the Save row, prefilled.
             """
             presets = load_presets()
-            last = (last or "").strip()
-            if last == AUTOSAVE_NAME:          # reserved: save a loaded autosave under a new name
-                last = ""
-            name = last or (title or "").strip()
-            group = (preset_group(last, presets[last]) if last in presets
-                     else DEFAULT_PRESET_GROUP)
-            return (gr.update(visible=True), gr.update(value=name),
-                    gr.update(choices=group_choices(presets), value=group), "")
+            groups = [g for g in preset_groups(presets) if g != AUTOSAVE_GROUP]
+            groups = list(dict.fromkeys([DEFAULT_PRESET_GROUP, TEST_PRESET_GROUP, *groups]))
+            name = last if last and preset_group(last, presets.get(last)) != AUTOSAVE_GROUP else ""
+            group = preset_group(name, presets.get(name)) if name else DEFAULT_PRESET_GROUP
+            return show(), name, gr.update(choices=groups, value=group), ""
 
-        def do_save_preset(name: str, group: str, lang: str, last: str, *values):
+        save_preset_btn.click(open_save, inputs=[last_preset],
+                              outputs=[preset_name_row, preset_name_in, preset_group_in,
+                                       preset_status], show_progress="hidden")
+        preset_save_cancel.click(hide, outputs=preset_name_row, show_progress="hidden")
+
+        def do_save(name, group, lang, last, *values):
             """
-            Inputs: name (str) - typed preset name; group (str) - picked or typed group
-            (empty = "misc"); lang (str); last (str) - the current last-preset name;
-            values - the form values (preset_inputs).
-            Output: name bar visibility (hidden after a successful save, kept open on an
-            error so the name can be fixed), the status message and the new last-preset
-            name (the saved name on success, else unchanged).
+            Inputs: name, group (str) - typed in the Save row; lang; last - last preset;
+            values - the form (preset_inputs).
+            Output: (name row, status, last preset) - saved (save_preset), or why not.
             """
+            name = (name or "").strip()
+            if not name:
+                return show(), t(lang, "preset_need_name"), last
+            if name == AUTOSAVE_GROUP or clean_group(group) == AUTOSAVE_GROUP:
+                return show(), t(lang, "preset_autosave_reserved"), last
             ok, message = save_preset(name, *values, group=clean_group(group), lang=lang)
-            return gr.update(visible=not ok), message, ((name or "").strip() if ok else last)
+            return (hide() if ok else show()), message, (name if ok else last)
 
-        def cancel_save_preset():
-            """Inputs: none. Output: name bar hidden, cleared preset status."""
-            return gr.update(visible=False), ""
+        gr.on([preset_save_ok.click, preset_name_in.submit], do_save,
+              inputs=[preset_name_in, preset_group_in, lang_in, last_preset, *preset_inputs],
+              outputs=[preset_name_row, preset_status, last_preset], show_progress="hidden")
 
-        def move_groups(presets: dict[str, dict]) -> list[str]:
+        # ---------------- presets: 📂 Load window ----------------
+        def open_load(last, lang):
             """
-            Inputs: presets (dict[str, dict]) - from load_presets().
-            Output: list[str] - the groups the Move window offers: group_choices() without
-            AUTOSAVE_GROUP (the app keeps that group for its own record).
-            """
-            return [g for g in group_choices(presets) if g != AUTOSAVE_GROUP]
-
-        def open_load_preset(lang: str, last: str):
-            """
-            Inputs: lang (str); last (str) - the preset loaded or saved last.
-            Output: the preset window shown, its note (when nothing is saved yet), the
-            group folders to render (preset_view_data: the last preset's group open), the
-            delete question closed, no preset pending deletion and the Move window hidden.
+            Inputs: last, lang. Output: (window, its group list, note, delete row) - the
+            Load window, opened on the last preset's group.
             """
             presets = load_presets()
-            note = "" if presets else t(lang, "no_presets")
-            return (gr.update(visible=True), note, preset_view_data(presets, last),
-                    gr.update(visible=False), [], gr.update(visible=False))
+            return (show(), preset_view_data(presets, last),
+                    "" if presets else t(lang, "no_presets"), hide())
 
-        def ask_delete_one(name: str, lang: str):
-            """
-            Inputs: name (str) - the preset whose red ✕ was clicked; lang (str).
-            Output: (pending names, confirm row, its question, window note) - "Delete
-            **name**?" with Confirm / Cancel shown above the list. Nothing is deleted yet.
-            """
-            return ([name], gr.update(visible=True),
-                    t(lang, "preset_del_ask", n=1, names=f"**{name}**"), "")
+        load_preset_btn.click(open_load, inputs=[last_preset, lang_in],
+                              outputs=[preset_modal, preset_view, preset_note, preset_del_row],
+                              show_progress="hidden")
+        preset_close.click(lambda: (hide(), hide(), hide()),
+                           outputs=[preset_modal, preset_move_modal, preset_del_row],
+                           show_progress="hidden")
 
-        def do_delete_presets(names: list, lang: str, last: str):
+        def config_for_preset(name, llm, mode, lang):
             """
-            Inputs: names (list[str]) - the presets pending deletion (Confirm was clicked);
-            lang (str); last (str) - the current last-preset name.
-            Output: (window note, group folders, confirm row, pending names, last-preset
-            name). Deletes them (delete_presets), re-reads presets.json, hides the confirm
-            row and clears the pending list; the note says what happened (or that nothing
-            is left). The last-preset name is forgotten when that preset was deleted.
+            Inputs: name - the picked preset; llm, mode, lang - the form now.
+            Output: (window, LLM, mode, Files to sync, Title, heading, hint, switched) -
+            a project-mode preset first switches the form to that LLM's project card
+            (FLIP_JS flips it); any other preset changes nothing here.
             """
-            done, message = delete_presets(names, lang)
-            presets = load_presets()
-            if done and not presets:
-                message += "\n\n" + t(lang, "no_presets")
-            if last and last not in presets:
-                last = ""
-            return (message, preset_view_data(presets, last), gr.update(visible=False),
-                    [], last)
+            preset = load_presets().get(name)
+            keep = (gr.update(),) * 7
+            if not preset_is_project(preset):
+                return (*keep, False)
+            p_llm = preset.get("llm")
+            if llm == p_llm and mode == PROJECT_MODE:
+                return (*keep, False)
+            return (gr.update(), gr.update(value=p_llm),
+                    gr.update(value=PROJECT_MODE, visible=True), gr.update(visible=True),
+                    title_update(lang, PROJECT_MODE), t(lang, "head_project"),
+                    form_hint(PROJECT_MODE, lang), True)
 
-        def open_move(name: str, lang: str):
+        def apply_preset(name, lang, auto, last, switched):
             """
-            Inputs: name (str) - the preset whose "move" was clicked; lang (str).
-            Output: (preset to move, Move window shown, its heading, the group list - every
-            group except autosave (move_groups), the current one marked, nothing picked -
-            and the new-group field emptied).
+            Inputs: name - the picked preset; lang; auto - Ignore's automatic value; last -
+            the last preset; switched (bool) - config_for_preset changed the card.
+            Output: (window, note, *preset_inputs, hint, status, auto, last) - the form
+            filled from the preset (migrate_preset, preset_updates) and the window closed,
+            or a note when it no longer exists.
+            """
+            preset = load_presets().get(name)
+            if preset is None:
+                return (gr.update(), t(lang, "preset_gone", name=name),
+                        *(gr.update(),) * len(preset_inputs), gr.update(), gr.update(),
+                        auto, last)
+            updates, hint_u, new_auto = preset_updates(migrate_preset(preset, lang), lang)
+            return (hide(), "", *updates, hint_u, t(lang, "preset_loaded", name=name),
+                    new_auto, name)
+
+        def ask_delete_one(name, lang):
+            """Inputs: name, lang. Output: (pending, row, question, note) - asks first."""
+            return ([name], show(), t(lang, "preset_del_ask", n=1, names=name), "")
+
+        def delete_pending(pending, last, lang):
+            """
+            Inputs: pending (list[str]), last, lang.
+            Output: (group list, row, note, pending) - the presets deleted (delete_presets)
+            and the list re-drawn.
+            """
+            ok, message = delete_presets(pending, lang)
+            return preset_view_data(load_presets(), last), hide(), message, []
+
+        preset_del_yes.click(delete_pending, inputs=[preset_pending, last_preset, lang_in],
+                             outputs=[preset_view, preset_del_row, preset_note, preset_pending],
+                             show_progress="hidden")
+        preset_del_no.click(lambda: (hide(), []), outputs=[preset_del_row, preset_pending],
+                            show_progress="hidden")
+
+        # ---------------- presets: Move window ----------------
+        def open_move(name, lang):
+            """
+            Inputs: name - the preset whose "move" was clicked; lang.
+            Output: (name, window, heading, group picker, new-group field) - the Move
+            window listing every group but autosave, the current one marked.
             """
             presets = load_presets()
             current = preset_group(name, presets.get(name))
+            groups = [g for g in preset_groups(presets) if g != AUTOSAVE_GROUP]
             choices = [(g + (t(lang, "preset_move_current") if g == current else ""), g)
-                       for g in move_groups(presets)]
-            return (name, gr.update(visible=True),
-                    t(lang, "preset_move_head", name=name, group=current),
-                    gr.update(choices=choices, value=None), gr.update(value=""))
+                       for g in groups]
+            return (name, show(), t(lang, "preset_move_head", name=name, group=current),
+                    gr.update(choices=choices, value=None), "")
 
-        def do_move_one(name: str, group: str, lang: str):
+        def do_move(name, group, last, lang):
             """
-            Inputs: name (str) - the preset to move; group (str) - the group picked in the
-            Move window, or typed as a new one; lang (str).
-            Output: (window note, group folders, Move window, group list, new-group field).
-            Moves it (move_presets). On success the Move window closes and the folders
-            re-render with that group open; when it cannot move (the autosave group, a
-            write error) the window stays open and the note says why. An empty group does
-            nothing.
+            Inputs: name - the preset; group - picked or typed; last; lang.
+            Output: (Move window, group list, note, new-group field) - moved (move_presets).
             """
             if not (group or "").strip():
-                return gr.update(), gr.update(), gr.update(), gr.update(value=None), gr.update()
-            done, message = move_presets([name] if name else [], group, lang)
-            presets = load_presets()
-            view = preset_view_data(presets, name if done else None)
-            return (message, view, gr.update(visible=not done), gr.update(value=None),
-                    gr.update(value="" if done else group))
+                return gr.update(), gr.update(), gr.update(), gr.update()
+            ok, message = move_presets([name], group, lang)
+            return hide(), preset_view_data(load_presets(), last), message, ""
 
-        def config_for_preset(name: str, llm: str, mode: str, lang: str):
+        move_out = [preset_move_modal, preset_view, preset_note, preset_move_new_in]
+        preset_move_pick.input(do_move,
+                               inputs=[preset_move_name, preset_move_pick, last_preset, lang_in],
+                               outputs=move_out, show_progress="hidden")
+        gr.on([preset_move_new_btn.click, preset_move_new_in.submit], do_move,
+              inputs=[preset_move_name, preset_move_new_in, last_preset, lang_in],
+              outputs=move_out, show_progress="hidden")
+        preset_move_close.click(hide, outputs=preset_move_modal, show_progress="hidden")
+
+        lang_in.change(apply_lang,
+                       inputs=[lang_in, llm_in, mode_in, task_in, prompt_in,
+                               llm_state, sessions_state, selected_state,
+                               font_size_in, font_style_in, pet_enabled_in, pet_char_state],
+                       outputs=lang_outputs)
+
+        def on_pet_toggle(enabled: bool, lang: str, pet_char: dict):
+            flag = bool(enabled)
+            save_pet_enabled(flag)
+            return pet_css(flag), pet_html(flag, lang, pet_char)
+
+        pet_enabled_in.change(on_pet_toggle,
+                              inputs=[pet_enabled_in, lang_in, pet_char_state],
+                              outputs=[pet_style_html, pet_widget_html])
+
+        def on_pet_download(enabled: bool, lang: str, pet_char: dict):
             """
-            Inputs: name (str) - the preset picked in the window; llm, mode (str) - the
-            form's current LLM and Claude mode; lang (str).
-            Output: (window, LLM radio, mode switch, sync field, title field, form heading,
-            hint, switched) - step 1 of loading a preset. For a project-mode preset
-            (preset_is_project) the form is first switched to that LLM's project card, as
-            if the LLM and Project had been clicked: LLM = the preset's (Claude / GLM), the
-            mode switch shown and set to Project (its change event flips the card with FLIP_JS), "Files to sync"
-            shown, the title relabelled "Project name", the project heading and hint; the
-            window closes so the flip can be seen. switched (bool) is True when the form was
-            not in project mode yet (apply_preset then waits for the flip). Any other preset,
-            or one that no longer exists, changes nothing here: apply_preset loads it as usual.
+            Inputs: enabled (bool) - the pet checkbox; lang (str); pet_char (dict) - the
+            pet's character.
+            Output: (str, str) - a short report of the download (gui/pet_sprites.py:
+            the free Touhou sprite packs, credits in gui/media/pet/sprites/CREDITS.txt)
+            and the pet re-drawn with the new sprites.
             """
-            preset = load_presets().get(name or "")
-            if not preset_is_project(preset):
-                return (*[gr.update()] * 7, False)
-            switched = not is_project_mode(llm, mode)
-            return (gr.update(visible=False), gr.update(value=preset["llm"]),
-                    gr.update(visible=True, value=PROJECT_MODE), gr.update(visible=True),
-                    title_update(lang, PROJECT_MODE), t(lang, "head_project"),
-                    gr.update(value=form_hint(PROJECT_MODE, lang)), switched)
+            lines = []
+            try:
+                result = download_sprites(log=lambda m: (print(m), lines.append(m)))
+                ok = not result["missing"]
+            except Exception as e:                  # never break the page
+                lines.append(f"[pet] {e}")
+                ok = False
+            head = ("✅ " if ok else "⚠️ ") + (lines[-1] if lines else "")
+            detail = "\n".join(f"- {ln}" for ln in lines[:-1])
+            return (head + ("\n\n" + detail if detail else ""),
+                    pet_html(bool(enabled), lang, pet_char))
 
-        def apply_preset(name: str, lang: str, auto: str, last: str, switched: bool = False):
-            """
-            Inputs: name (str) - the preset picked in the window; lang (str); auto (str) -
-            the Ignore field's current automatic value; last (str) - the current
-            last-preset name; switched (bool) - config_for_preset has just flipped the form
-            to the Claude project card.
-            Output: window visibility, window note, one update per form field, the hint,
-            the preset status, the Ignore field's new automatic value and the new
-            last-preset name (this preset's) - step 2 of loading a preset: fills the New run
-            form (older presets are migrated, see migrate_preset) and closes the window.
-            After a switch it first waits PRESET_INJECT_DELAY, so the values land on the
-            card's project face; a normal preset is filled at once (a form in project mode
-            flips back through the LLM / mode change events). If the preset was removed
-            from presets.json meanwhile, nothing changes and the window note says so.
-            """
-            preset = load_presets().get(name or "")
-            if preset is None:
-                return (gr.update(), t(lang, "preset_gone", name=name),
-                        *[gr.update()] * (len(preset_inputs) + 2), auto, last)
-            if switched:
-                time.sleep(PRESET_INJECT_DELAY)
-            updates, hint_update, new_auto = preset_updates(preset, lang)
-            return (gr.update(visible=False), "", *updates, hint_update,
-                    t(lang, "preset_loaded", name=name), new_auto, name)
+        pet_dl_btn.click(on_pet_download, inputs=[pet_enabled_in, lang_in, pet_char_state],
+                         outputs=[pet_dl_md, pet_widget_html])
+        # Drag / click / speech of the pet (PET_JS), installed once when the page opens.
+        demo.load(None, js=PET_JS)
 
-        def close_load_preset():
-            """Inputs: none. Output: the preset window hidden."""
-            return gr.update(visible=False)
-
-        save_preset_btn.click(open_save_preset, inputs=[last_preset, title_in],
-                              outputs=[preset_name_row, preset_name_in, preset_group_in,
-                                       preset_status])
-        for trigger in (preset_save_ok.click, preset_name_in.submit):
-            trigger(do_save_preset,
-                    inputs=[preset_name_in, preset_group_in, lang_in, last_preset] + preset_inputs,
-                    outputs=[preset_name_row, preset_status, last_preset])
-        preset_save_cancel.click(cancel_save_preset, outputs=[preset_name_row, preset_status])
-
-        # Opening the window sets preset_view, which re-renders the group folders
-        # (render_preset_groups); picking a preset there loads it in two steps:
-        # 1. config_for_preset switches the form to the Claude project card when the
-        # preset needs it, 2. apply_preset injects the preset's values.
-        load_preset_btn.click(open_load_preset, inputs=[lang_in, last_preset],
-                              outputs=[preset_modal, preset_note, preset_view, preset_del_row,
-                                       preset_pending, preset_move_modal])
-        # ✕ (upper right) closes the window, and its Move window with it.
-        preset_close.click(lambda: (gr.update(visible=False), gr.update(visible=False)),
-                           outputs=[preset_modal, preset_move_modal])
-        # A record's red ✕ asks first (ask_delete_one, wired in render_preset_groups);
-        # Confirm deletes it and re-renders the folders.
-        preset_del_yes.click(do_delete_presets, inputs=[preset_pending, lang_in, last_preset],
-                             outputs=[preset_note, preset_view, preset_del_row, preset_pending,
-                                      last_preset])
-        preset_del_no.click(lambda: (gr.update(visible=False), []),
-                            outputs=[preset_del_row, preset_pending])
-        # The Move window: a group picked in its list, or a new one typed, moves the preset.
-        move_outputs = [preset_note, preset_view, preset_move_modal, preset_move_pick,
-                        preset_move_new_in]
-        preset_move_pick.input(do_move_one,
-                               inputs=[preset_move_name, preset_move_pick, lang_in],
-                               outputs=move_outputs)
-        for trigger in (preset_move_new_btn.click, preset_move_new_in.submit):
-            trigger(do_move_one, inputs=[preset_move_name, preset_move_new_in, lang_in],
-                    outputs=move_outputs)
-        preset_move_close.click(lambda: gr.update(visible=False), outputs=preset_move_modal)
-
-        # ---- Claude Normal / Project switch (+ horizontal flip of the run card) ----
-        llm_in.change(on_llm_change, inputs=[llm_in, mode_in], outputs=mode_in)
-        # ---- "Login to LLM": locked on for the LLMs that only work signed in ----
-        llm_in.change(on_llm_login, inputs=[llm_in, lang_in], outputs=login_in,
-                      show_progress="hidden")
-        # ---- Local LLM: its server URL / model fields are shown only for it ----
-        llm_in.change(lambda llm: gr.update(visible=llm == "Local"), inputs=llm_in,
-                      outputs=local_box, show_progress="hidden")
-        # FLIP_JS passes its inputs through unchanged, so it takes both.
-        mode_in.change(on_mode_change, inputs=[mode_in, lang_in],
-                       outputs=[sync_in, title_in, form_head, hint], js=FLIP_JS)
-
-        def run_label(llm: str, mode: str, task: str, lang: str):
-            """
-            Inputs: llm, mode, task, lang (str) - current form values.
-            Output: gr.update for the run button (see run_btn_update).
-            """
-            return run_btn_update(lang, llm, mode, task)
-
-        # Also fires when a preset fills these fields.
-        for field in (task_in, mode_in, llm_in):
-            field.change(run_label, inputs=[llm_in, mode_in, task_in, lang_in], outputs=run_btn,
-                         show_progress="hidden")
-
-        def toggle(is_open: bool):
-            """
-            Inputs: is_open (bool) - whether the section is currently shown.
-            Output: (new open flag, visibility update for the section, new arrow on the button).
-            """
-            return (not is_open, gr.update(visible=not is_open),
-                    gr.update(value="▾" if not is_open else "▸"))
-
-        paths_btn.click(toggle, inputs=paths_open, outputs=[paths_open, paths_box, paths_btn])
-        prompt_btn.click(toggle, inputs=prompt_open, outputs=[prompt_open, prompt_box, prompt_btn])
-
-        # Run starts the run in the background at once (the button is free for the next
-        # one); its live log appears under the form. Stop stops every run going.
-        run_btn.click(
-            start_run,
-            inputs=[llm_in, task_in, root_in, output_in, title_in, prompt_in, login_in,
-                    headless_in, delete_in, retries_in, mode_in, sync_in, lang_in,
-                    ignore_in, ignore_auto, include_in, docker_in, docker_vmode_in,
-                    docker_rows, tests_in, more_tasks, local_url_in, local_model_in],
-            outputs=[status, runs_ids],
-        )
-        stop_btn.click(stop_ui, inputs=lang_in, outputs=status)
-        # ⏻ Quit: show the question; "Yes, quit" shuts the server down, then the page
-        # says goodbye; Cancel hides the question again.
-        quit_btn.click(lambda: gr.update(visible=True), outputs=quit_box)
-        quit_no_btn.click(lambda: gr.update(visible=False), outputs=quit_box)
-        quit_yes_btn.click(quit_ui, outputs=quit_box).then(
-            fn=None, inputs=lang_in, outputs=None, js=GOODBYE_JS)
-
-    return demo
+        return demo
 
 if __name__ == "__main__":
     # Work from the project root (one level above gui/): the sessions write their logs
@@ -6191,6 +6031,8 @@ if __name__ == "__main__":
     install_exit_autosave()             # the form -> preset "autosave" when the app closes
     atexit.register(lambda: extensions().stop_all())
     app = build_ui()
+    if app is None:
+        raise RuntimeError("build_ui() returned None; check return indentation inside build_ui()")
     extensions().start_all()            # turns on again the extensions that were on at quit
     app.queue().launch(
         inbrowser=True,
