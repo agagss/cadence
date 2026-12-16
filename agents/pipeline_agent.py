@@ -2069,7 +2069,10 @@ class PipelineAgent(ReplyProtocol):
                 if attempt > rounds:
                     break
 
-                notes = [reply_note, self._pending_text(), self.checklist_note]
+                # files asked for that are still queued (the LLM sent changes mid-transfer)
+                transfer = getattr(bot, "transfer_note", None)
+                notes = [reply_note, self._pending_text(), self.checklist_note,
+                         transfer() if callable(transfer) else ""]
                 if ok:
                     print("\n[Pipeline] Asking the LLM to continue the task...")
                     prompt = make_prompt(notes=notes, status_text=(

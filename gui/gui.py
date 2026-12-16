@@ -67,6 +67,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -647,8 +648,8 @@ I18N: dict[str, dict[str, str]] = {
                              "zh": "⚠️ 该运行仍在进行 - 请先停止再删除其日志。"},
     "log_missing": {"en": "(the log file can no longer be read)",
                     "zh": "（日志文件已无法读取）"},
-    "log_cut": {"en": "[… the first {n} characters are not shown …]",
-                "zh": "[… 前 {n} 个字符未显示 …]"},
+    "log_cut": {"en": "[… earlier output not shown (about {n} characters) …]",
+                "zh": "[… 较早的输出未显示（约 {n} 个字符）…]"},
     # presets
     "load_preset_head": {"en": "### Load preset", "zh": "### 加载预设"},
     "preset_list": {"en": "Saved presets by group - click a group to open or close it, click a "
@@ -1158,6 +1159,70 @@ RUNS_LOCK = threading.RLock()
 # so whatever the run prints lands in its own live log (RunRouter), never in another's.
 CURRENT_RUN: contextvars.ContextVar = contextvars.ContextVar("current_run", default=None)
 RUN_LOG_KEEP = 200_000    # characters of a run's live log kept in memory (the file has all)
+
+
+class TextTail:
+    """
+    The newest `keep` characters of a growing text (a run's live log, the Console), kept
+    as a list of the pieces printed instead of one string: Python strings cannot be
+    changed in place, so "log = (log + text)[-keep:]" copied the whole log twice on every
+    print (about 1.6 MB at once for 200K characters once an emoji makes it 4 bytes per
+    character). Here a print only appends its own piece; the oldest pieces are dropped
+    once the rest still holds `keep` characters, and the pieces are joined only when the
+    text is read (that string is kept until the next print, so reading it again costs
+    nothing). Not thread-safe by itself: callers hold their own lock.
+    """
+
+    def __init__(self, keep: int):
+        """
+        Inputs: keep (int) - characters to keep.
+        Output: None. Starts empty.
+        """
+        self.keep = keep
+        self.parts: deque = deque()          # pieces, oldest first (str, or (tag, str))
+        self.chars = 0
+        self._joined: str | None = ""        # cache of text(); None after a change
+
+    @staticmethod
+    def _text_of(part) -> str:
+        """Inputs: part (str | tuple) - a piece. Output: str - its text."""
+        return part[1] if isinstance(part, tuple) else part
+
+    def append(self, text: str, tag=None) -> None:
+        """
+        Inputs: text (str) - what was printed; tag - stored with it (None = a plain str
+        piece; the Console stores whether it went to stderr).
+        Output: None. Adds the piece and drops the oldest ones no longer needed to hold
+        `keep` characters.
+        """
+        if not text:
+            return
+        self.parts.append(text if tag is None else (tag, text))
+        self.chars += len(text)
+        while (len(self.parts) > 1
+               and self.chars - len(self._text_of(self.parts[0])) >= self.keep):
+            self.chars -= len(self._text_of(self.parts.popleft()))
+        self._joined = None
+
+    def pieces(self) -> list:
+        """Inputs: none. Output: list - a copy of the pieces kept, oldest first."""
+        return list(self.parts)
+
+    def text(self) -> str:
+        """
+        Inputs: none.
+        Output: str - the newest `keep` characters (the oldest piece may be cut), joined
+        once per change.
+        """
+        if self._joined is None:
+            self._joined = "".join(self._text_of(p) for p in self.parts)[-self.keep:]
+        return self._joined
+
+    def clear(self) -> None:
+        """Inputs: none. Output: None. Empties it."""
+        self.parts.clear()
+        self.chars = 0
+        self._joined = ""
 RUN_TITLE_CHARS = 20      # a live log's title: the task's first 20 characters + " and more"
 RUN_POLL_SEC = 1.0        # how often the page refreshes the live logs and the run list
 
@@ -1780,13 +1845,38 @@ def read_run_log(entry: dict | None, lang: str = DEFAULT_LANG) -> str:
     if not entry:
         return ""
     try:
-        text = Path(entry["log_path"]).read_text(encoding="utf-8", errors="replace")
+        text, cut = read_tail(entry["log_path"], RUN_LOG_VIEW_CHARS)
     except OSError:
         return t(lang, "log_missing")
-    if len(text) > RUN_LOG_VIEW_CHARS:
-        text = (t(lang, "log_cut", n=len(text) - RUN_LOG_VIEW_CHARS) + "\n"
-                + text[-RUN_LOG_VIEW_CHARS:])
+    if cut:
+        text = t(lang, "log_cut", n=cut) + "\n" + text
     return text
+
+
+def read_tail(path, max_chars: int) -> tuple[str, int]:
+    """
+    Inputs: path (str | Path) - a UTF-8 text file; max_chars (int) - characters wanted.
+    Output: (text, cut) - the file's last max_chars characters and about how many
+    characters come before them (0 when the whole file was read). Only the end of the
+    file is read (at most 4 bytes per character, then cut to a whole line start when
+    possible), so a huge log never has to be loaded whole. Raises OSError.
+    """
+    path = Path(path)
+    size = path.stat().st_size
+    want = max_chars * 4                     # UTF-8: at most 4 bytes per character
+    with path.open("rb") as f:
+        if size <= want:
+            return f.read().decode("utf-8", errors="replace"), 0
+        f.seek(size - want)
+        data = f.read()
+    text = data.decode("utf-8", errors="replace")
+    text = text[-max_chars:]
+    nl = text.find("\n")
+    if 0 <= nl < 2000:                       # start on a whole line
+        text = text[nl + 1:]
+    # bytes skipped plus what was cut from the decoded block, counted as characters
+    cut = (size - want) + (len(data.decode("utf-8", errors="replace")) - len(text))
+    return text, max(cut, 1)
 
 
 def run_log_head(entry: dict | None, lang: str = DEFAULT_LANG) -> str:
@@ -2810,29 +2900,19 @@ CONSOLE_KEEP_CHARS = 400_000
 CONSOLE_FILE_MAX = 20_000_000
 CONSOLE_POLL_SEC = 1.0
 CONSOLE_ERR_RE = re.compile(r"traceback|error|exception|warning|failed|⚠️|❌", re.I)
-CONSOLE = {"chunks": [], "chars": 0, "rev": 0, "file": None}   # chunks: (is_err, text)
+# buf: a TextTail of (is_err, text) pieces, one per print
+CONSOLE = {"buf": TextTail(CONSOLE_KEEP_CHARS), "rev": 0, "file": None}
 CONSOLE_LOCK = threading.Lock()
 
 
 def console_append(text: str, is_err: bool) -> None:
     """
     Inputs: text (str) - something printed; is_err (bool) - it went to stderr.
-    Output: None. Adds it to the Console buffer (oldest text dropped past
-    CONSOLE_KEEP_CHARS) and to CONSOLE_FILE. Never raises.
+    Output: None. Adds it to the Console buffer (a TextTail: the oldest pieces dropped
+    past CONSOLE_KEEP_CHARS) and to CONSOLE_FILE. Never raises.
     """
     with CONSOLE_LOCK:
-        chunks = CONSOLE["chunks"]
-        if chunks and chunks[-1][0] == is_err:
-            chunks[-1] = (is_err, chunks[-1][1] + text)
-        else:
-            chunks.append((is_err, text))
-        CONSOLE["chars"] += len(text)
-        while CONSOLE["chars"] > CONSOLE_KEEP_CHARS and len(chunks) > 1:
-            CONSOLE["chars"] -= len(chunks.pop(0)[1])
-        if CONSOLE["chars"] > CONSOLE_KEEP_CHARS:              # one huge chunk
-            err, big = chunks[0]
-            chunks[0] = (err, big[-CONSOLE_KEEP_CHARS:])
-            CONSOLE["chars"] = len(chunks[0][1])
+        CONSOLE["buf"].append(text, is_err)     # one piece per print, nothing copied
         CONSOLE["rev"] += 1
         fh = CONSOLE["file"]
         if fh is None:
@@ -2862,9 +2942,18 @@ def console_text(errors_only: bool = False) -> str:
     Output: str - the Console buffer as shown.
     """
     with CONSOLE_LOCK:
-        chunks = list(CONSOLE["chunks"])
-    if not errors_only:
-        return "".join(text for _, text in chunks)
+        if not errors_only:
+            return CONSOLE["buf"].text()
+        pieces = CONSOLE["buf"].pieces()
+    # One piece per write (print writes its text and its "\n" apart): join the runs of
+    # one stream first, so stdout is filtered by whole lines.
+    runs: list[tuple[bool, list[str]]] = []
+    for is_err, text in pieces:
+        if runs and runs[-1][0] == is_err:
+            runs[-1][1].append(text)
+        else:
+            runs.append((is_err, [text]))
+    chunks = [(is_err, "".join(texts)) for is_err, texts in runs]
     out = []
     for is_err, text in chunks:
         if is_err:
@@ -2878,7 +2967,7 @@ def console_text(errors_only: bool = False) -> str:
 def console_clear() -> None:
     """Inputs: none. Output: None. Empties the Console buffer (console.log is kept)."""
     with CONSOLE_LOCK:
-        CONSOLE["chunks"], CONSOLE["chars"] = [], 0
+        CONSOLE["buf"].clear()
         CONSOLE["rev"] += 1
 
 
@@ -3023,7 +3112,7 @@ def run_append(run: dict, text: str) -> None:
     kept) and to its run log file.
     """
     with run["lock"]:
-        run["log"] = (run["log"] + text)[-RUN_LOG_KEEP:]
+        run["log"].append(text)
         run["rev"] += 1
         run["run_log"].append(text)
 
@@ -3674,7 +3763,7 @@ def register_run(cfg: dict, llm: str, lang: str = DEFAULT_LANG) -> dict:
            "title": run_title(cfg["task"], cfg.get("project"), lang), "where": where,
            "thread": None, "loop": None, "task": None, "bot": None,
            "stop_requested": None, "abandoned": False, "done": False, "status": "",
-           "started": time.time(), "log": "", "rev": 0, "open": True,
+           "started": time.time(), "log": TextTail(RUN_LOG_KEEP), "rev": 0, "open": True,
            "run_log": run_log, "lock": threading.RLock()}
     run["thread"] = threading.Thread(target=run_worker, args=(run,), daemon=True,
                                      name=f"run-{run['id']}")
@@ -3742,7 +3831,7 @@ def finish_run(run: dict, icon: str, msg: str) -> None:
         if run["done"]:
             return
         run["done"], run["status"] = True, line
-        run["log"] = (run["log"] + f"\n[GUI] {line}\n")[-RUN_LOG_KEEP:]
+        run["log"].append(f"\n[GUI] {line}\n")
         run["rev"] += 1
     try:
         run["run_log"].finish(ICON_STATUS.get(icon, "failed"), line)
@@ -4018,7 +4107,7 @@ def dismiss_run(run_id: str) -> list[str]:
 def run_log_text(run: dict) -> str:
     """Inputs: run (dict). Output: str - its live log as shown (newest RUN_LOG_KEEP chars)."""
     with run["lock"]:
-        return run["log"]
+        return run["log"].text()
 
 
 def run_head_text(run: dict, lang: str = DEFAULT_LANG) -> str:
@@ -4050,7 +4139,7 @@ def run_tick(run_id: str, lang: str, seen: dict):
     box = gr.update()
     if run["open"] and run["rev"] != seen.get("rev"):
         with run["lock"]:
-            seen["rev"], text = run["rev"], run["log"]
+            seen["rev"], text = run["rev"], run["log"].text()
         box = gr.update(value=text)
     done = run["done"]
     return (box, run_head_text(run, lang), gr.update(visible=not done),
@@ -4071,7 +4160,7 @@ def toggle_run(run_id: str, seen: dict):
     if not run["open"]:
         return gr.update(value="▸"), gr.update(visible=False), gr.update()
     with run["lock"]:
-        seen["rev"], text = run["rev"], run["log"]
+        seen["rev"], text = run["rev"], run["log"].text()
     return gr.update(value="▾"), gr.update(visible=True), gr.update(value=text)
 
 

@@ -379,6 +379,9 @@ WAIT_PROMPT = (
     + WAIT_SIGNAL + "\n"
     "the last message says everything has been sent; answer that one in exactly the usual reply "
     "format, never with this line\n"
+    "you may still answer early: a ### I need request is sent first, then the rest; code "
+    "windows are applied and checked as your answer, and what was not sent yet waits in a "
+    "queue - reply later with only the line above to get it\n"
 )
 
 WAIT_PROMPT_ZH = (
@@ -388,6 +391,8 @@ WAIT_PROMPT_ZH = (
     "先不要回答：只回复一个窗口，窗口中只有下面这一行，不要其他任何内容：\n"
     + WAIT_SIGNAL + "\n"
     "最后一条消息会说明所有内容都已发送；对那一条严格按通常的回复格式回答，绝不要回复这一行\n"
+    "你也可以提前回答：### I need 请求会先发送，然后再发送其余内容；代码窗口会作为你的回答被应用和检查，"
+    "尚未发送的内容留在队列中——之后只回复上面那一行即可收到\n"
 )
 
 # ----------------------------------------------------------------------

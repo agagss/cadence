@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 from datetime import datetime
 import hashlib
+import difflib
 import uuid
 import mimetypes
 import traceback
@@ -857,17 +858,43 @@ class ChatSession(ReplyProtocol, ABC):
         skipped); None when there is none or the file cannot be read.
         """
         try:
-            lines = self.history_path.read_text(encoding="utf-8").splitlines()
+            for line in self._lines_from_end(self.history_path):
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue                   # a line cut off by a crash
+                if (isinstance(entry, dict) and entry.get("type") != "session"
+                        and "answer" in entry):
+                    return entry
         except OSError:
             return None
-        for line in reversed(lines):
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue                       # a line cut off by a crash
-            if isinstance(entry, dict) and entry.get("type") != "session" and "answer" in entry:
-                return entry
         return None
+
+    @staticmethod
+    def _lines_from_end(path, block: int = 1 << 16):
+        """
+        Inputs: path (str | Path) - a UTF-8 text file (e.g. a history.jsonl); block (int)
+        - bytes read at a time.
+        Output: iterator of str - its non-empty lines, LAST line first. The file is read
+        backwards a block at a time, so finding the last few lines of a big history.jsonl
+        never loads the whole file. Raises OSError when it cannot be opened.
+        """
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            rest = b""
+            while pos > 0:
+                step = min(block, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + rest
+                lines = data.split(b"\n")
+                rest = lines.pop(0)            # may be the end of an earlier line
+                for raw in reversed(lines):
+                    if raw.strip():
+                        yield raw.decode("utf-8", errors="replace")
+            if rest.strip():
+                yield rest.decode("utf-8", errors="replace")
 
     def unapplied_last_reply(self) -> dict | None:
         """
@@ -4578,38 +4605,6 @@ class ChatSession(ReplyProtocol, ABC):
         """
         return max(min(self.COMPOSER_MAX_CHARS, budget) - self.PART_HEAD_ROOM, 1000)
 
-    async def _send_file_parts(self, name: str, text: str, size: int) -> str:
-        """
-        Inputs: name (str) - the file's path as asked; text (str) - its content;
-        size (int) - most content characters per part.
-        Output: str - the LAST part's block ("### Content of `name` (part n/n,
-        lines a-b):" + content + PART_LAST_NOTE), to send with the main file
-        message. The text is cut only at line ends (split_text). Every earlier
-        part is sent here as its own message with PART_NOTE and PART_WAIT_NOTE;
-        the LLM's replies to those are ignored. A part made of one line longer
-        than size is sent whole and a warning is printed.
-        """
-        parts = self.split_text(text, size)
-        n = len(parts)
-        print(f"[Upload] {name}: {len(text)} chars, {len(text.splitlines())} lines; "
-              f"sending it in {n} part(s), cut at line ends.")
-        heads, start = [], 1
-        for i, chunk in enumerate(parts, 1):
-            count = chunk.count("\n") + (0 if chunk.endswith("\n") or not chunk else 1)
-            end = max(start + count - 1, start)
-            heads.append(f"### This is my file content: {name} (part {i}/{n}, "
-                         f"lines {start}-{end}):")
-            if len(chunk) > size:
-                print(f"[Upload] {name}: part {i} is one line of {len(chunk)} chars "
-                      f"(over {size}); sent whole, not cut.")
-            start = end + 1
-        for i, chunk in enumerate(parts[:-1], 1):
-            await self.send_waiting(
-                f"{heads[i - 1]}\n{chunk}\n\n"
-                + self.PART_NOTE.format(i=i, n=n, name=name) + "\n" + self.PART_WAIT_NOTE)
-        return (f"\n{heads[-1]}\n{parts[-1]}\n"
-                + self.PART_LAST_NOTE.format(n=n, name=name))
-
     # Files with a hierarchy (code, LaTeX, Markdown; see local/file_outline.py) always
     # come in two steps: a request for such a file first gets its hierarchy (whatever
     # its size, and even when it asked for [all] or for parts: FIRST_REQUEST_NOTE),
@@ -5368,41 +5363,142 @@ class ChatSession(ReplyProtocol, ABC):
         note: str | None = None,
     ) -> str:
         """
-        Inputs: request (dict) - {script_name: [symbols]}, in the order asked;
-        search_root (str|Path); note (str|None) - extra text sent with the files.
-        Output: str - the LLM's reply (to the last message).
-        What was asked for is first written down in the send records (every item
-        "asked", _set_send), nothing is read yet. Then the answer is built one file
-        at a time, in the order asked, each file READ FROM DISK only at the moment its
-        block is composed (_compose_file: the hierarchy, the parts, the whole file, a
-        data file's summary / rows, or an earlier version; _answer_block). Blocks are
-        packed into messages of at most INLINE_MAX_CHARS: when the next block does not
-        fit, the message so far is sent at once with MORE_FILES_NOTE (send_waiting) and
-        the block is composed again for the next message - so a file the LLM changed in
-        its reply to that message (applied right away, see send_waiting) goes out in
-        its newest version. Each block's items become "sent" only once the message
-        holding it has gone out (_run_marks). The last message carries the notes and
-        gets the real reply.
-        With SPLIT_LARGE_FILES on, a whole text file longer than the composer cap
-        (or too big for one message) is pasted in parts cut at line ends
-        (_send_file_parts: one message per part); a hierarchy / parts answer too big
-        for one message too. Non-text files are attached (verified); when the
-        attachment does not appear, a text file is pasted in parts, others only if
-        they still fit, else listed as not sent (PARTIAL_FILES_NOTE).
-        Files that do not exist are named in MISSING_FILES_NOTE; files of the Ignore
-        list are never sent. A request for the WHOLE file whose current version was
-        already sent in this chat is not sent again (ALREADY_SENT_NOTE; asked once
-        more after that, it is sent); hierarchy, part and version requests always are.
-        Text after a file name that is not a part (request_prose, set by
-        resolve_file_requests in self._request_prose) is named in REQUEST_PROSE_NOTE.
-        An answer that holds a hierarchy or parts counts as partial
-        (self._last_upload_partial).
+        Inputs: request (dict) - {script_name: [symbols]}, in the order asked ({} = only
+        go on with what is still queued); search_root (str|Path); note (str|None) - extra
+        text sent with the files.
+        Output: str - the LLM's reply (to the last message sent).
+        What was asked for is written down first (_prepare_request: send records
+        "asked", nothing read yet) and pushed as a new frame on top of the transfer stack
+        (_transfer_stack); then the stack is sent (_drain_transfer): this request's files
+        in the order asked, packed into messages of at most INLINE_MAX_CHARS, then what
+        earlier requests still had queued, newest request first. Each file is READ FROM
+        DISK only when its block is composed, and its items become "sent" only once the
+        message holding it has gone out. A text file too big for one message goes in
+        line-cut parts, one per message (_piece_message), its line numbers worked out
+        again from the file as it is when each part goes out. While more follows, the
+        LLM may answer with the wait signal (go on), a ### I need request (sent first:
+        a new frame on top) or code changes: those stop the transfer and are returned as
+        the reply (applied and checked by the pipeline as usual); the rest stays queued
+        (transfer_note) and goes on with the next request, or when the LLM replies with
+        only the wait signal. An answer that holds a hierarchy or parts, or stopped
+        early, counts as partial (self._last_upload_partial).
         """
-        # "### I need: folder hierarchy / session task / current task list": not files.
+        self._waiting_used = False             # a message said more follows
+        items, head = self._prepare_request(request, search_root)
+        if note:
+            head.insert(0, note)
+        if items:
+            self._stack().append(items)
+        return await self._drain_transfer(search_root, head)
+
+    # ------------------------------------------------------------------
+    # The transfer stack (see upload_local_files)
+    # ------------------------------------------------------------------
+    # One frame per ### I need request (a list of items, in the order asked); the newest
+    # request is the last frame and is sent first. E.g. r1 asks a, b -> a goes out; while
+    # it waits, r2 asks c, d -> c; r3 asks e, f -> e, f, then d, then b.
+    # Items: {"kind": "file", "name", "path", "asked", "root", "queued"} - composed from
+    # disk when it goes out; {"kind": "piece", "mode": "whole" | "block", "name",
+    # "label", "path", "asked", "root", "base" (the text as last cut), "next" (index of
+    # its first line not sent yet), "done" (parts sent), "size", "marks", "queued"} - a
+    # text going out in line-cut parts. "queued" = the item set send records to "asked"
+    # (so ### no need can drop it).
+    TRANSFER_STOPPED_NOTE = (
+        "Not everything you asked for has been sent yet (the transfer stopped when you "
+        "sent changes). Still queued: {names}. Reply with only the line " + WAIT_SIGNAL
+        + " to get them now, ask for something else with ### I need (it is sent first), "
+        "drop what you no longer need with ### no need, or just go on."
+    )
+    PIECE_CHANGED_NOTE = (
+        "(`{name}` changed since its earlier parts were sent: lines you already have were "
+        "edited, e.g. by your own reply. The line numbers from here on are those of the "
+        "file NOW; lines 1-{before} are what you already have, as they are now - ask for "
+        "parts again if you need to see the change.)"
+    )
+    PIECE_MOVED_NOTE = ("(`{name}` changed since its earlier parts were sent, after the "
+                        "part you have; this part is read from the file now.)")
+    PIECE_GONE_NOTE = "`{name}` was deleted while it was being sent; the rest is not sent."
+    PIECE_END_NOTE = ("(`{name}`: after the change the file ends at line {end}, so nothing "
+                      "more of it is left to send.)")
+
+    def _stack(self) -> list:
+        """Inputs: none. Output: list - this session's transfer stack (created when missing)."""
+        stack = self.__dict__.get("_transfer_stack")
+        if stack is None:
+            stack = self._transfer_stack = []
+        return stack
+
+    def _take_head(self) -> list[str]:
+        """Inputs: none. Output: list[str] - notes waiting for the next message (emptied)."""
+        head = list(self.__dict__.get("_transfer_head") or [])
+        self._transfer_head = []
+        return head
+
+    def transfer_pending(self) -> bool:
+        """Inputs: none. Output: bool - something asked for is still queued in the stack."""
+        return any(self._stack())
+
+    def transfer_note(self) -> str:
+        """
+        Inputs: none.
+        Output: str - TRANSFER_STOPPED_NOTE naming what is still queued (newest request
+        first), for the pipeline's next prompt; "" when nothing is.
+        """
+        names = [it["name"] for frame in reversed(self._stack()) for it in frame]
+        if not names:
+            return ""
+        return self.TRANSFER_STOPPED_NOTE.format(
+            names=", ".join(f"`{n}`" for n in dict.fromkeys(names)))
+
+    def _pop_item(self) -> None:
+        """Inputs: none. Output: None. Drops the top frame's first item (and empty frames)."""
+        stack = self._stack()
+        if stack and stack[-1]:
+            stack[-1].pop(0)
+        while stack and not stack[-1]:
+            stack.pop()
+
+    def _item_wanted(self, item: dict) -> bool:
+        """
+        Inputs: item (dict) - a stack item.
+        Output: bool - False only when it had set send records to "asked" and none of
+        them still is (### no need dropped it).
+        """
+        if not item.get("queued"):
+            return True
+        send = self._send_rec(Path(item["path"]))
+        if not send:
+            return True
+        if (send.get("hierarchy") or {}).get("state") == self.SEND_ASKED:
+            return True
+        parts = send.get("parts") or {}
+        if item["kind"] == "piece" and item["mode"] == "whole":
+            keys = ["[all]"]
+        else:
+            keys = [self._part_key(p) for p in item.get("asked") or []
+                    if p and p != [file_outline.HIERARCHY] and not self._version_wanted([p])]
+        return any((parts.get(k) or {}).get("state") == self.SEND_ASKED for k in keys)
+
+    def _prune_stack(self) -> None:
+        """Inputs: none. Output: None. Removes the items ### no need dropped."""
+        stack = self._stack()
+        for frame in stack:
+            frame[:] = [it for it in frame if self._item_wanted(it)]
+        stack[:] = [frame for frame in stack if frame]
+
+    def _prepare_request(self, request: dict, search_root) -> tuple[list[dict], list[str]]:
+        """
+        Inputs: request (dict) - {name: [titles]} of one ### I need; search_root.
+        Output: (items, head) - the stack items for its files, in the order asked, and
+        the notes for the next message (special items like the folder hierarchy,
+        missing files, files already sent, ignored text after a name). Every item is
+        written down as "asked" in the send records (_set_send); nothing is read yet.
+        A request for the WHOLE file whose current version was already sent in this chat
+        gets no item (ALREADY_SENT_NOTE; asked once more after that, it is sent).
+        """
         specials = [k for k in request if k in self.NEED_SPECIAL.values()]
         request = {k: v for k, v in request.items() if k not in specials}
-        found, missing = self.search_local_files(request, search_root)
-
+        found, missing = self.search_local_files(request, search_root) if request else ({}, {})
         for name, path in found.items():
             print(f"[Upload] {name} -> {path}")
         for name, reason in missing.items():
@@ -5410,183 +5506,355 @@ class ChatSession(ReplyProtocol, ABC):
 
         history = self.file_history
         already: list[str] = []
-        for name, path in list(found.items()):
+        items: list[dict] = []
+        for name, path in found.items():
             path = Path(path)
             asked = request.get(name, [])
             text = self._read_text(path)
             root = (file_outline.build(path, text, getattr(self, "script_helper", None))
                     if text is not None else None)
             shown = root is not None and self._hierarchy_shown(path)
-            # Only a request that will get the WHOLE file can be "already sent": a file
-            # without a hierarchy, or [all] once its current hierarchy is in the chat.
             whole_next = not self._version_wanted(asked) and (
                 root is None or (shown and bool(asked) and all(p == ["all"] for p in asked)))
             if whole_next and history.ask(path) == "already sent":
                 already.append(name)
-                del found[name]
                 print(f"[Upload] {name}: already sent earlier in this chat (unchanged)")
                 continue
+            queued = False
             if not whole_next:
                 history.record(path, "asked", status=ASKED, save=False)
                 history.files.setdefault(history.key(path), {"versions": []})["asked"] = True
-            # what was asked is "asked" until the message holding it has gone out
             if root is not None and not shown:
                 self._set_send(path, "hierarchy", self.SEND_ASKED, save=False)
+                queued = True
             for p in asked:
                 if p and p != [file_outline.HIERARCHY] and not self._version_wanted([p]):
                     self._set_send(path, "part", self.SEND_ASKED,
                                    key=self._part_key(p), save=False)
-        history.save()
+                    queued = True
+            items.append({"kind": "file", "name": name, "path": str(path), "asked": asked,
+                          "root": str(search_root), "queued": queued})
+        if found:
+            history.save()
 
         not_there = [n for n, reason in missing.items() if reason == "file not found"]
-        lines = [note] if note else []
-        lines += self._need_blocks(specials)
+        head = self._need_blocks(specials)
         if missing:
-            lines.append("Could not provide:")
-            lines += [f"- {name}: {reason}" for name, reason in missing.items()]
+            head.append("Could not provide:")
+            head += [f"- {name}: {reason}" for name, reason in missing.items()]
         if not_there:
-            lines.append(self.MISSING_FILES_NOTE.format(names=", ".join(not_there)))
+            head.append(self.MISSING_FILES_NOTE.format(names=", ".join(not_there)))
         if already:
-            lines.append(self.ALREADY_SENT_NOTE.format(
-                names=", ".join(f"`{n}`" for n in already)))
+            head.append(self.ALREADY_SENT_NOTE.format(names=", ".join(f"`{n}`" for n in already)))
         for name, text in getattr(self, "_request_prose", None) or []:
-            lines.append(self.REQUEST_PROSE_NOTE.format(name=name, text=text[:200]))
+            head.append(self.REQUEST_PROSE_NOTE.format(name=name, text=text[:200]))
         self._request_prose = []
-        self._last_upload_partial = False
-        self._waiting_used = False             # set by send_waiting (a part was sent ahead)
-        if not found:
-            return await self.send_capped("\n".join(lines))
+        return items, head
 
+    def _piece_item(self, file_item: dict, mode: str, text: str, size: int,
+                    marks: list) -> dict:
+        """
+        Inputs: file_item (dict) - the stack item being sent; mode (str) - "whole" (the
+        file's text) or "block" (a hierarchy / parts answer); text (str) - what to cut;
+        size (int) - most content characters per part; marks (list) - what it holds.
+        Output: dict - the piece item that replaces it on the stack.
+        """
+        name = file_item["name"]
+        print(f"[Upload] {name}: {len(text)} chars, {len(text.splitlines())} lines; "
+              "sending it in parts, cut at line ends.")
+        return {"kind": "piece", "mode": mode, "name": name,
+                "label": name if mode == "whole" else f"{name} (requested parts)",
+                "path": file_item["path"], "asked": file_item.get("asked") or [],
+                "root": file_item.get("root", "."), "base": text, "next": 0, "done": 0,
+                "size": size, "marks": list(marks or []),
+                "queued": file_item.get("queued", False)}
+
+    @staticmethod
+    def _map_line(old: list[str], new: list[str], k: int) -> tuple[int, bool]:
+        """
+        Inputs: old, new (list[str]) - a text's lines before and after a change; k (int)
+        - index in old of the first line not sent yet.
+        Output: (index, touched) - where sending goes on in new (lines inserted right at
+        k, and a changed block that starts before k, are sent again from their start in
+        new), and whether the change touched lines before k (already sent).
+        """
+        touched, found = False, None
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new,
+                                                           autojunk=False).get_opcodes():
+            if tag != "equal" and i1 < k:
+                touched = True
+            if found is None:
+                if tag == "insert" and i1 == k:
+                    found = j1
+                elif i1 <= k < i2:
+                    found = j1 + (k - i1) if tag == "equal" else j1
+        return (len(new) if found is None else found), touched
+
+    async def _piece_text(self, item: dict, budget: int) -> str | None:
+        """
+        Inputs: item (dict) - a piece item; budget (int) - characters one message holds.
+        Output: str | None - the text it cuts, as it is NOW: the file (mode "whole"),
+        or its hierarchy / parts answer composed again (mode "block", its marks
+        refreshed); the last text cut when it cannot be composed; None when the file
+        is gone.
+        """
+        path = Path(item["path"])
+        if not path.is_file():
+            return None
+        if item["mode"] == "whole":
+            text = self._read_text(path)
+            return item["base"] if text is None else text
+        try:
+            composed = await self._compose_file(item["name"], path, item["asked"],
+                                                item["root"], budget)
+        except Exception as e:
+            print(f"[Upload] {item['name']}: could not compose it again ({e}); "
+                  "going on with the earlier text.")
+            return item["base"]
+        if composed[0] == "split_only":
+            item["marks"] = list(composed[2])
+            return composed[1]
+        if composed[0] == "block":
+            item["marks"] = list(composed[3])
+            return composed[1].lstrip("\n")
+        return item["base"]
+
+    async def _piece_message(self, item: dict, room: int, budget: int):
+        """
+        Inputs: item (dict) - the piece item on top of the stack; room (int) - characters
+        left in this message; budget (int) - characters one message holds.
+        Output: (text, done) - the next part's block ("### This is my file content:
+        <name> (part i/n, lines a-b):", its lines, then PART_NOTE or PART_LAST_NOTE) and
+        whether it was the last part; None when the file was deleted meanwhile. The text
+        is read again first: when it changed since the last part, where sending goes on
+        is worked out again (_map_line), so the line numbers are those of the file now,
+        and a note says whether lines already sent were changed.
+        """
+        cur = await self._piece_text(item, budget)
+        if cur is None:
+            return None
+        old_lines = item["base"].splitlines(keepends=True)
+        lines = cur.splitlines(keepends=True)
+        note = ""
+        if cur != item["base"]:
+            nxt, touched = self._map_line(old_lines, lines, item["next"])
+            print(f"[Upload] {item['name']} changed during its transfer; going on from line "
+                  f"{nxt + 1} of the file now (was {item['next'] + 1}).")
+            note = (self.PIECE_CHANGED_NOTE.format(name=item["name"], before=nxt) if touched
+                    else self.PIECE_MOVED_NOTE.format(name=item["name"]))
+            item["base"], item["next"] = cur, nxt
+        rest = "".join(lines[item["next"]:])
+        if not rest:
+            end = (note + "\n" if note else "") + self.PIECE_END_NOTE.format(
+                name=item["name"], end=len(lines))
+            return end, True
+        size = max(min(item["size"], room - self.PART_HEAD_ROOM - len(note)), 1000)
+        chunks = self.split_text(rest, size)
+        chunk = chunks[0]
+        i, n = item["done"] + 1, item["done"] + len(chunks)
+        count = len(chunk.splitlines(keepends=True))
+        start, end = item["next"] + 1, item["next"] + count
+        if len(chunk) > size:
+            print(f"[Upload] {item['name']}: part {i} is one line of {len(chunk)} chars "
+                  f"(over {size}); sent whole, not cut.")
+        done = len(chunks) == 1
+        tail = (self.PART_LAST_NOTE if done else self.PART_NOTE).format(
+            i=i, n=n, name=item["label"])
+        text = ((note + "\n") if note else "") + (
+            f"### This is my file content: {item['label']} (part {i}/{n}, lines {start}-{end}):"
+            f"\n{chunk.rstrip(chr(10))}\n\n{tail}")
+        item["next"], item["done"] = end, i
+        return text, done
+
+    async def _attach_one(self, path: Path) -> bool:
+        """
+        Inputs: path (Path) - a file to attach to the message being filled.
+        Output: bool - it was attached and its chip appeared. Errors are printed.
+        """
+        try:
+            await self._attach_files([path])
+            if await self._attachments_visible([path]):
+                return True
+            print("[Upload] Attachment did not appear; pasting contents instead.")
+        except Exception as e:
+            print(f"[Upload] Attaching failed ({e}); pasting contents instead.")
+        return False
+
+    def _has_code_windows(self, reply: str) -> bool:
+        """Inputs: reply (str). Output: bool - it holds a code, test, file-op or image window."""
+        text = reply or ""
+        return bool(self.ANY_HEADER_RE.search(text) or "### This is a file" in text
+                    or "### This is a folder" in text or "### This is a new img" in text)
+
+    def _is_final_control(self, reply: str) -> bool:
+        """
+        Inputs: reply (str).
+        Output: bool - it is a control reply the pipeline must handle itself (task
+        finished, external action, table query).
+        """
+        for name in ("FINISHED_RE", "EXTERNAL_ACTION_RE", "TABLE_SQL_RE", "TABLE_QUERY_RE"):
+            rx = getattr(self, name, None)
+            if rx is not None and self.control_match(rx, reply or ""):
+                return True
+        return False
+
+    async def _after_ahead(self, reply: str, search_root) -> tuple[str, str]:
+        """
+        Inputs: reply (str) - the answer to a message that said more follows;
+        search_root - where requested files are looked up.
+        Output: (outcome, reply) - "continue" (send what is next on the stack) or
+        "stop" (return reply to the caller as the answer). After ### no need lines are
+        taken (dropping queued items):
+          * the wait signal: continue;
+          * a ### I need request: its files go on top of the stack, so they are sent
+            next (code windows in the same reply are applied at once, as before);
+            continue;
+          * code windows, or a control reply (task finished, external action, table
+            query): stop - the rest stays queued;
+          * anything else: the short protocol reminder, up to WAIT_RETRIES times, then
+            continue anyway.
+        """
+        for n in range(self.WAIT_RETRIES + 1):
+            self.apply_no_need(reply, search_root)
+            self._prune_stack()
+            if self.is_wait_signal(reply):
+                return "continue", reply
+            request = self.parse_extra_file_request(reply)
+            if request:
+                applied = self._apply_part_reply(reply)
+                self._request_prose = self.request_prose(reply)
+                items, head = self._prepare_request(request, search_root)
+                if applied:                    # "WERE applied (...)": drop the wait-line part
+                    head.insert(0, applied if applied.startswith("(")
+                                else applied.split(";")[0] + ".")
+                if items:
+                    self._stack().append(items)
+                self.__dict__.setdefault("_transfer_head", [])
+                self._transfer_head = list(self._transfer_head) + head
+                print(f"[Upload] New request during the file transfer, sent first: "
+                      f"{list(request)}")
+                return "continue", reply
+            if self._has_code_windows(reply) or self._is_final_control(reply):
+                left = sum(len(f) for f in self._stack())
+                print(f"[Upload] The LLM answered in the middle of the file transfer; "
+                      f"using that answer now. {left} item(s) stay queued.")
+                return "stop", reply
+            if n == self.WAIT_RETRIES:
+                print("[Upload] Still no wait signal; sending the next part anyway.")
+                return "continue", reply
+            print(f"[Upload] The reply to a part message was not the wait signal; sending "
+                  f"the short protocol reminder ({n + 1}/{self.WAIT_RETRIES}).")
+            reply = await self.send_prompt(reminder_prompt(
+                "my last message said more follows in the next message, so the only "
+                "valid reply was one window holding only the line " + WAIT_SIGNAL + ".",
+                "More follows after your reply: send only that line now."))
+        return "continue", reply
+
+    async def _drain_transfer(self, search_root, head: list[str]) -> str:
+        """
+        Inputs: search_root - where files are looked up; head (list[str]) - notes that
+        open the next message.
+        Output: str - the LLM's reply to the last message sent. Sends the transfer stack
+        top first (see upload_local_files): file blocks are packed into one message while
+        they fit (in the order asked); a text too big for a message goes part by part, a
+        part per message (_piece_message); a file that must be attached is attached to
+        the message being filled (a text file whose attachment does not show goes in
+        parts; any other is listed as not sent, PARTIAL_FILES_NOTE). Every message but
+        the last ends with MORE_FILES_NOTE and its reply is handled by _after_ahead; the
+        last one (the stack empty) carries the queue status and LAST_PART_NOTE and gets
+        the real reply.
+        """
+        stack = self._stack()
         limit = self.INLINE_MAX_CHARS
-        # Keep room for the "not sent yet" note in case it is needed.
-        budget = limit - len(self.PARTIAL_FILES_NOTE) - sum(len(n) + 2 for n in found)
-        used = len("\n".join(lines))
-        room = budget - used                   # for the blocks of one message
-
-        def fits(block: str) -> bool:
-            """Inputs: block (str) - text to add to the last message. Output: bool."""
-            return used + 1 + len(block) + sum(1 + len(b) for b in group) <= budget
-
-        def content_block(name: str, text: str) -> str:
-            """Inputs: name (str), text (str). Output: str - the pasted block for one file."""
-            if not text.strip():
-                return self._empty_file_block(name)
-            return f"\n### This is my file content: {name}\n{text}"
-
-        group: list[str] = []                  # blocks of the message being filled
-        group_marks: list[tuple] = []          # what they hold (marked once it is sent)
-        outlined = False                       # some file got a hierarchy or parts
-        deferred: list[str] = []
-        to_attach: dict[str, Path] = {}
-        texts: dict[str, str] = {}             # text files among to_attach (can be split)
-
-        async def flush() -> None:
-            """
-            Inputs: none. Output: None. Sends the message filled so far ahead (more
-            follows: MORE_FILES_NOTE) and marks what it held as sent.
-            """
-            if not group:
-                return
-            print(f"[Upload] Files message sent ahead ({len(group)} block(s)); "
-                  "the rest follow.")
-            await self.send_waiting("\n".join(group).lstrip("\n") + "\n\n"
-                                    + self.MORE_FILES_NOTE)
-            self._run_marks(group_marks)
-            group.clear()
-            group_marks.clear()
-
-        names = list(found)
-        for name in names:
-            path = Path(found[name])
-            asked = request.get(name, [])
-            composed = await self._compose_file(name, path, asked, search_root, budget)
-            kind = composed[0]
-            if kind == "block" and group and sum(1 + len(b) for b in group) + 1 \
-                    + len(composed[1]) > room:
-                await flush()                  # then read the file again: it may have changed
-                composed = await self._compose_file(name, path, asked, search_root, budget)
-                kind = composed[0]
-            if kind == "block":
-                _, block, whole, marks = composed
-                outlined = outlined or not whole
-                group.append(block)
-                group_marks.extend(marks)
-            elif kind in ("split_whole", "split_only"):
-                await flush()
-                if kind == "split_whole":
-                    _, text, marks = composed
-                    last = await self._send_file_parts(name, text,
-                                                       self._split_part_size(budget))
-                    what = f"`{name}` was sent in parts in the messages above."
-                else:
-                    _, block, marks = composed
-                    outlined = True
-                    last = await self._send_file_parts(f"{name} (requested parts)", block,
-                                                       budget - self.PART_HEAD_ROOM)
-                    what = f"The requested parts of `{name}` were sent in the messages above."
-                if not fits(last):             # last part as its own message too
-                    await self.send_waiting(last.lstrip("\n") + "\n\n" + self.PART_WAIT_NOTE)
-                    self._run_marks(marks)
-                    last = f"\n({what})"
-                    marks = []
-                group.append(last)
-                group_marks.extend(marks)
-            else:                              # "attach"
-                _, text = composed
-                to_attach[name] = path
-                if text is not None:
-                    texts[name] = text
-
-        for block in group:
-            lines.append(block)
-            used += 1 + len(block)
-        group.clear()
-
-        if to_attach:
-            try:
-                await self._attach_files(list(to_attach.values()))
-                if await self._attachments_visible(list(to_attach.values())):
-                    lines.append("Attached files: " + ", ".join(to_attach))
-                    group_marks.extend(("full", p) for p in to_attach.values())
-                    to_attach = {}
-                else:
-                    print("[Upload] Attachment did not appear; pasting contents instead.")
-            except Exception as e:
-                print(f"[Upload] Attaching failed ({e}); pasting contents instead.")
-            part_size = budget - self.PART_HEAD_ROOM
-            for name, path in to_attach.items():
-                if name in texts and part_size > 0:    # too big for any message: in parts
-                    block = await self._send_file_parts(name, texts[name], part_size)
-                    if not fits(block):                # last part as its own message too
-                        await self.send_waiting(block.lstrip("\n") + "\n\n"
-                                                + self.PART_WAIT_NOTE)
-                        block = f"\n(`{name}` was sent in parts in the messages above.)"
-                    lines.append(block)
-                    used += 1 + len(block)
-                    group_marks.append(("full", path))
+        budget = limit - len(self.PARTIAL_FILES_NOTE) - 200
+        head = self._take_head() + list(head)
+        outlined, deferred = False, []
+        while True:
+            group: list[str] = []
+            marks: list[tuple] = []
+            used = len("\n".join(head))
+            while stack:
+                item = stack[-1][0]
+                if item["kind"] == "piece":
+                    if group:
+                        break                  # a part goes in a message of its own
+                    got = await self._piece_message(item, budget - used, budget)
+                    if got is None:
+                        head.append(self.PIECE_GONE_NOTE.format(name=item["name"]))
+                        self._pop_item()
+                        continue
+                    text, done = got
+                    group.append("\n" + text)
+                    if done:
+                        marks.extend(item["marks"])
+                        self._pop_item()
+                    break
+                path = Path(item["path"])
+                if not path.exists():
+                    head.append(self.MISSING_FILES_NOTE.format(names=item["name"]))
+                    self._pop_item()
                     continue
-                block = content_block(
-                    name, Path(path).read_text(encoding="utf-8", errors="replace"))
-                if fits(block):
-                    lines.append(block)
+                composed = await self._compose_file(item["name"], path, item["asked"],
+                                                    item["root"], budget)
+                kind = composed[0]
+                if kind == "block":
+                    _, block, whole, bmarks = composed
+                    if group and used + 1 + len(block) > budget:
+                        break                  # read again for the next message
+                    group.append(block)
+                    marks.extend(bmarks)
                     used += 1 + len(block)
-                    group_marks.append(("full", path))
-                else:
-                    deferred.append(name)
+                    outlined = outlined or not whole
+                    self._pop_item()
+                elif kind == "split_whole":
+                    _, text, bmarks = composed
+                    stack[-1][0] = self._piece_item(item, "whole", text,
+                                                    self._split_part_size(budget), bmarks)
+                elif kind == "split_only":
+                    _, block, bmarks = composed
+                    outlined = True
+                    stack[-1][0] = self._piece_item(item, "block", block,
+                                                    budget - self.PART_HEAD_ROOM, bmarks)
+                else:                          # "attach"
+                    _, text = composed
+                    if await self._attach_one(path):
+                        group.append(f"Attached file: {item['name']}")
+                        marks.append(("full", path))
+                        self._pop_item()
+                    elif text is not None:
+                        stack[-1][0] = self._piece_item(item, "whole", text,
+                                                        budget - self.PART_HEAD_ROOM,
+                                                        [("full", path)])
+                    else:
+                        deferred.append(item["name"])
+                        self._pop_item()
 
-        self._last_upload_partial = bool(deferred) or outlined
-        if deferred:
-            print(f"[Upload] Message limit ({limit} chars) reached; not sent yet: {deferred}")
-            lines.append("\n" + self.PARTIAL_FILES_NOTE.format(
-                limit=limit, names=", ".join(deferred)))
+            if not stack:                      # everything asked for is in this message
+                lines = head + group
+                if deferred:
+                    print(f"[Upload] Message limit ({limit} chars) reached; not sent: {deferred}")
+                    lines.append("\n" + self.PARTIAL_FILES_NOTE.format(
+                        limit=limit, names=", ".join(deferred)))
+                self._run_marks(marks)
+                block, pending = self._queue_status_block()
+                if pending:
+                    lines.append("\n" + block + "\n" + self.QUEUE_REMINDER)
+                if self._waiting_used:         # earlier messages asked for the wait signal
+                    lines.append("\n" + LAST_PART_NOTE)
+                self._last_upload_partial = bool(deferred) or outlined
+                return await self.send_capped("\n".join(lines))
 
-        self._run_marks(group_marks)           # held-back files stay "asked"
-        block, pending = self._queue_status_block()
-        if pending:
-            lines.append("\n" + block + "\n" + self.QUEUE_REMINDER)
-        if self._waiting_used:                 # the earlier messages asked for the wait signal
-            lines.append("\n" + LAST_PART_NOTE)
-        return await self.send_capped("\n".join(lines))
+            print(f"[Upload] Files message sent ahead ({len(group)} block(s)); "
+                  f"{sum(len(f) for f in stack)} item(s) follow.")
+            self._waiting_used = True
+            reply = await self.send_prompt("\n".join(head + group).lstrip("\n") + "\n\n"
+                                           + self.MORE_FILES_NOTE)
+            self._run_marks(marks)
+            outcome, reply = await self._after_ahead(reply, search_root)
+            if outcome == "stop":
+                self._last_upload_partial = True
+                return reply
+            head = self._take_head()
 
     @staticmethod
     def _read_text(path) -> str | None:
@@ -5708,6 +5976,10 @@ class ChatSession(ReplyProtocol, ABC):
                 solution = await self.send_capped(answer)
                 continue
             request = self.parse_extra_file_request(solution)
+            if not request and self.is_wait_signal(solution) and self.transfer_pending():
+                print("\n[Pipeline] Wait signal: going on with the files still queued.")
+                solution = await self.upload_local_files({}, search_root=search_root)
+                continue
             if not request:
                 break
             if self._last_upload_partial:
