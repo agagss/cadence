@@ -5703,8 +5703,19 @@ def build_ui() -> gr.Blocks:
 
         ext_btn.click(open_ext_page, inputs=[lang_in], outputs=[*page_outputs, *ext_cards],
                       show_progress="hidden")
+        def show_ext_window(i):
+            """
+            Inputs: i (int) - the extension whose card was clicked.
+            Output: one visibility update per extension window (only window i shown). With a
+            single window it is that one update, not a list of one: Gradio takes the
+            return value of a one-output event as that output's value, so a list there
+            was refused and the window never opened.
+            """
+            updates = [gr.update(visible=j == i) for j in range(len(ext_windows))]
+            return updates[0] if len(updates) == 1 else updates
+
         for i, hit in enumerate(ext_hits):
-            hit.click(lambda i=i: [gr.update(visible=j == i) for j in range(len(ext_windows))],
+            hit.click(lambda i=i: show_ext_window(i),
                       outputs=ext_windows, show_progress="hidden")
 
         def relabel_ext(lang):
